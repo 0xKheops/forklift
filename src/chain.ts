@@ -246,6 +246,49 @@ export const createChain = (
     return Promise.all(keys.map((key) => pendingSourceReads.get(key)));
   };
 
+  const STORAGE_ITEM_PREFIX_BYTES = 32;
+  const storageItemPrefixOf = (key: HexString) => {
+    const prefix = key.slice(0, 2 + 2 * STORAGE_ITEM_PREFIX_BYTES) as HexString;
+    return prefix === key ? null : prefix;
+  };
+
+  const loadSmallStorageItems = (initialBlock: Block, keys: HexString[]) => {
+    const itemPrefixes = new Set(
+      keys.map(storageItemPrefixOf).filter((prefix) => prefix !== null)
+    );
+    return Promise.all(
+      [...itemPrefixes].map(async (prefix) => {
+        if (!sourceKeys || isExhaustive(initialBlock.storageRoot, prefix))
+          return;
+        try {
+          await sourceKeys.nextKey(prefix, prefix);
+        } catch (error) {
+          if (!stopListingKeysIfUnsupported(error))
+            log.debug(error, "reading storage item keys one by one");
+        }
+      })
+    );
+  };
+
+  const loadFromSource = async (initialBlock: Block, keys: HexString[]) => {
+    await loadSmallStorageItems(initialBlock, keys);
+    const unknownKeys = keys.filter((key) => {
+      const binKey = Binary.fromHex(key);
+      if (isLoaded(initialBlock.storageRoot, binKey)) return false;
+      const itemPrefix = storageItemPrefixOf(key);
+      if (!itemPrefix || !isExhaustive(initialBlock.storageRoot, itemPrefix))
+        return true;
+      initialBlock.storageRoot = insertValue(
+        initialBlock.storageRoot,
+        binKey,
+        binKey.length * 2,
+        null
+      );
+      return false;
+    });
+    await readFromSource(initialBlock, unknownKeys);
+  };
+
   const getStorage = async (
     hash: HexString,
     key: HexString
@@ -261,7 +304,7 @@ export const createChain = (
     }
     storageStats.misses++;
 
-    await readFromSource(initialBlock, [key]);
+    await loadFromSource(initialBlock, [key]);
     return (
       loadedBlockNode(block, initialBlock, binKey) ??
       getNode(initialBlock.storageRoot, binKey, binKey.length * 2)!
@@ -282,7 +325,7 @@ export const createChain = (
     if (pending.length) storageStats.misses++;
     else storageStats.hits++;
 
-    await readFromSource(
+    await loadFromSource(
       initialBlock,
       pending.map(({ key }) => key)
     );
@@ -459,6 +502,13 @@ export const createChain = (
       return keys;
     });
 
+  const stopListingKeysIfUnsupported = (error: unknown) => {
+    if (!(error instanceof KeysPageUnsupportedError)) return false;
+    if (sourceKeys) log.warn(error, "loading whole prefixes instead");
+    sourceKeys = undefined;
+    return true;
+  };
+
   const nextSourceKey = async (
     prefix: HexString,
     after: HexString
@@ -468,9 +518,7 @@ export const createChain = (
       try {
         return await sourceKeys.nextKey(prefix, after);
       } catch (error) {
-        if (!(error instanceof KeysPageUnsupportedError)) throw error;
-        if (sourceKeys) log.warn(error, "loading whole prefixes instead");
-        sourceKeys = undefined;
+        if (!stopListingKeysIfUnsupported(error)) throw error;
       }
     }
 
