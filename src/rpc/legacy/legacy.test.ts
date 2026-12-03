@@ -459,7 +459,7 @@ describe("legacy system_* methods", () => {
 });
 
 describe("legacy subscriptions", () => {
-  test("head subscriptions follow new, best and finalized blocks", async () => {
+  test("head subscriptions start from the current head, then follow new, best and finalized blocks", async () => {
     const world = createWorld();
     const rpc = connect(world.provider);
     const all = await rpc.request("chain_subscribeAllHeads");
@@ -476,10 +476,11 @@ describe("legacy subscriptions", () => {
     expect(rpc.notifications(all).map(({ method }) => method)).toEqual([
       "chain_allHead",
       "chain_allHead",
+      "chain_allHead",
     ]);
-    expect(hashes(all)).toEqual([a, b]);
+    expect(hashes(all)).toEqual([world.forkBase.hash, a, b]);
     expect(hashes(best)).toEqual([world.forkBase.hash, b]);
-    expect(hashes(finalized)).toEqual([world.forkBase.hash, a, b]);
+    expect(hashes(finalized)).toEqual([world.forkBase.hash, b]);
   });
 
   test("state_subscribeStorage sends a snapshot, then only changed keys", async () => {
@@ -547,7 +548,7 @@ describe("legacy subscriptions", () => {
     expect(await rpc.request("chain_unsubscribeAllHeads", [sub])).toBe(false);
     world.addBlock(world.forkBase.hash);
 
-    expect(rpc.notifications(sub)).toEqual([]);
+    expect(rpc.notifications(sub)).toHaveLength(1);
   });
 
   test("disconnecting tears down the connection's subscriptions", async () => {
@@ -557,7 +558,7 @@ describe("legacy subscriptions", () => {
     rpc.disconnect();
     world.addBlock(world.forkBase.hash);
 
-    expect(rpc.notifications(sub)).toEqual([]);
+    expect(rpc.notifications(sub)).toHaveLength(1);
   });
 
   test("a subscription still opening when the client disconnects is torn down", async () => {

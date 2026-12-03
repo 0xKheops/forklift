@@ -1,13 +1,6 @@
 import { Binary, type HexString } from "polkadot-api";
-import {
-  combineLatest,
-  firstValueFrom,
-  map,
-  merge,
-  mergeMap,
-  take,
-} from "rxjs";
-import { finalizedAndPruned$, type Chain } from "../../chain";
+import { combineLatest, firstValueFrom, map, merge, take } from "rxjs";
+import type { Chain } from "../../chain";
 import type { ServerContext } from "../rpc_utils";
 import { readBlock, toJsonHeader } from "./block";
 import { legacyMethod } from "./method";
@@ -54,13 +47,10 @@ const jsonHeaderOf = (chain: Chain) =>
   map((hash: HexString) => toJsonHeader(chain.getBlock(hash)!.header));
 
 export const allHeads$ = (_: [], { chain }: ServerContext) =>
-  chain.newBlocks$.pipe(jsonHeaderOf(chain));
+  merge(chain.best$.pipe(take(1)), chain.newBlocks$).pipe(jsonHeaderOf(chain));
 
 export const newHeads$ = (_: [], { chain }: ServerContext) =>
   chain.best$.pipe(jsonHeaderOf(chain));
 
 export const finalizedHeads$ = (_: [], { chain }: ServerContext) =>
-  merge(
-    chain.finalized$.pipe(take(1)),
-    finalizedAndPruned$(chain).pipe(mergeMap(({ finalized }) => finalized))
-  ).pipe(jsonHeaderOf(chain));
+  chain.finalized$.pipe(jsonHeaderOf(chain));
