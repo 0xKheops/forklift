@@ -461,9 +461,16 @@ describe("chain.getNextKey", () => {
       return performance.now() - start;
     };
 
-    const withFewAbsentReads = await timedWalk(30);
-    expect(await timedWalk(300)).toBeLessThan(withFewAbsentReads * 3);
-  }, 30_000);
+    const fastestWalk = async (absentReads: number) => {
+      const durations: number[] = [];
+      for (let run = 0; run < 5; run++)
+        durations.push(await timedWalk(absentReads));
+      return Math.min(...durations);
+    };
+
+    const withFewAbsentReads = await fastestWalk(30);
+    expect(await fastestWalk(300)).toBeLessThan(withFewAbsentReads * 3);
+  }, 60_000);
 
   test("walks the keys of each block", async () => {
     const { chain, hash, childOf } = await buildingFork("supported");
