@@ -2,8 +2,18 @@ import { blockHeader } from "@polkadot-api/substrate-bindings";
 import { RpcError } from "@polkadot-api/substrate-client";
 import { afterEach, describe, expect, test } from "bun:test";
 import pino from "pino";
-import { Binary, type HexString } from "polkadot-api";
-import { KeysPageUnsupportedError, wsSource, type Source } from "./source";
+import { Binary, Enum, type HexString } from "polkadot-api";
+import { firstValueFrom } from "rxjs";
+import { createChain, type Chain } from "./chain";
+import type { Executor, RuntimeVersion } from "./executor/interface";
+import { forklift } from "./forklift";
+import {
+  forkliftSource,
+  KeysPageUnsupportedError,
+  wsSource,
+  type Source,
+} from "./source";
+import { KEYS_PAGE_SIZE } from "./source-keys";
 
 const blockHash: HexString = `0x${"11".repeat(32)}`;
 const header = Binary.toHex(
@@ -151,4 +161,85 @@ describe("wsSource.getStorageBatch", () => {
       await source.getStorageBatch(["0xaa03", "0xaa02", "0xaa01"])
     ).toEqual([new Uint8Array([3]), null, new Uint8Array([1])]);
   }, 2000);
+});
+
+describe("forkliftSource", () => {
+  const prefix: HexString = `0x${"aa".repeat(32)}`;
+  const keys = Array.from(
+    { length: KEYS_PAGE_SIZE * 2 + 5 },
+    (_, i): HexString => `${prefix}${i.toString(16).padStart(8, "0")}`
+  );
+  const idleExecutor: Executor = {
+    getRuntimeVersion: async () => ({}) as RuntimeVersion,
+    runRuntimeCall: () => new Promise(() => {}),
+    createProof: () => new Promise(() => {}),
+    decodeProof: () => new Promise(() => {}),
+  };
+
+  const upstreamFork = () => {
+    const storage = new Map<HexString, Uint8Array>([
+      ["0x3a636f6465", new Uint8Array([0])],
+      ...keys.map((key) => [key, new Uint8Array([1])] as const),
+    ]);
+    const calls = { keysPage: 0, descendants: 0 };
+    const source: Source = {
+      block: Promise.resolve({
+        blockHash,
+        header: blockHeader.dec(Binary.fromHex(header)),
+        body: [],
+      }),
+      getStorage: async (key) => storage.get(key) ?? null,
+      getStorageBatch: async (keys) =>
+        keys.map((key) => storage.get(key) ?? null),
+      getStorageDescendants: async (prefix) => {
+        calls.descendants++;
+        return Object.fromEntries(
+          keys
+            .filter((key) => key.startsWith(prefix))
+            .map((key) => [key, storage.get(key)!])
+        );
+      },
+      getKeysPage: async (prefix, startKey, count) => {
+        calls.keysPage++;
+        return keys
+          .filter((key) => key.startsWith(prefix) && key > startKey)
+          .slice(0, count);
+      },
+      getChainSpecData: () => new Promise(() => {}),
+      destroy: () => {},
+    };
+    const upstream = forklift(source, {
+      executor: idleExecutor,
+      logger: null,
+      buildBlockMode: Enum("manual"),
+      finalizeMode: Enum("manual"),
+    });
+    return { calls, upstream };
+  };
+
+  const walk = async (chain: Chain, hash: HexString) => {
+    const walked: HexString[] = [];
+    for (
+      let key = await chain.getNextKey(hash, prefix, prefix);
+      key;
+      key = await chain.getNextKey(hash, prefix, key)
+    )
+      walked.push(key);
+    return walked;
+  };
+
+  test("lets a fork of a fork walk keys by page", async () => {
+    const { calls, upstream } = upstreamFork();
+    const subFork = createChain(
+      forkliftSource(upstream),
+      idleExecutor,
+      pino({ level: "silent" })
+    );
+    const hash = await firstValueFrom(subFork.finalized$);
+
+    expect(await subFork.getNextKey(hash, prefix, prefix)).toBe(keys[0]!);
+    expect(calls).toEqual({ keysPage: 1, descendants: 0 });
+    expect(await walk(subFork, hash)).toEqual(keys);
+    expect(calls).toEqual({ keysPage: 3, descendants: 0 });
+  });
 });

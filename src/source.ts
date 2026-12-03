@@ -290,6 +290,17 @@ export const forkliftSource = (
       const nodes = await chain.getStorageDescendants(hash, prefix);
       return mapObject(nodes, (v) => v.value!);
     },
+    getKeysPage: async (prefix, startKey, count) => {
+      const hash = await blockHash;
+      const keys: HexString[] = [];
+      let key: HexString | null = startKey;
+      while (keys.length < count) {
+        key = await chain.getNextKey(hash, prefix, key);
+        if (!key) break;
+        keys.push(key);
+      }
+      return keys;
+    },
     destroy() {},
   };
 };

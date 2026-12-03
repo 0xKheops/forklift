@@ -35,7 +35,7 @@ interface Source {
 **Design decisions:**
 
 - `block` is a Promise (resolved asynchronously at init time) containing hash, header, and body
-- `getKeysPage` is optional; `wsSource` implements it with `state_getKeysPaged` and rejects with `KeysPageUnsupportedError` only when the remote answers "method not found" (JSON-RPC `-32601`); other errors reach the caller and paging stays on
+- `getKeysPage` is optional; `wsSource` implements it with `state_getKeysPaged` and rejects with `KeysPageUnsupportedError` only when the remote answers "method not found" (JSON-RPC `-32601`); other errors reach the caller and paging stays on. `forkliftSource` implements it with the parent fork's `chain.getNextKey`, so a fork of a fork pages keys instead of loading whole prefixes
 - `wsSource.getStorageBatch` sends one single-key `archive_v1_storage` request per key, 64 at a time, keeping the order of `keys`: some archive nodes (Bittensor) never finish a storage request that asks for several keys
 - Returns `Uint8Array` not hex strings — binary-first
 - `destroy()` disconnects the underlying client
