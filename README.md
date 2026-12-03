@@ -52,6 +52,7 @@ Options:
 | `-p, --port <port>`       | Preferred local WebSocket port                                | `3000`           |
 | `-c, --config <file>`     | Load a YAML config instead of using direct mode               |                  |
 | `--cache <dir>`           | Keep remote reads in `<dir>` across restarts                  | no cache         |
+| `--prefetch <file>`       | Prefetch the reads listed in `<file>` at startup              | no prefetch      |
 | `-l, --log-level <level>` | Log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` | `info`           |
 
 Examples:
@@ -144,6 +145,7 @@ Each chain config supports the following fields:
 | `block`         | `number \| string`   | Optional block number or block hash to fork from    |
 | `port`          | `number`             | Preferred local WebSocket port                      |
 | `cache`         | `string`             | Directory that keeps remote reads across restarts   |
+| `prefetch`      | `string`             | File listing the reads to prefetch at startup       |
 | `parachainOf`   | `string`             | Name of the relay chain in a multi-chain config     |
 | `options`       | `object`             | Forklift runtime options                            |
 | `storage`       | `array`              | Storage overrides applied after startup             |
@@ -240,12 +242,46 @@ cache: .forklift-cache
 - a cache directory that can't be written still serves the reads it holds; forklift warns and sends the rest to the remote node
 - in CI, persist the directory between runs. With `actions/cache`, a saved key is never overwritten, so put the block and the run id in the key and restore with a `restore-keys` prefix that names the block; reads added by a run are then saved for the next one
 
+### Live forks
+
+A fork of the latest finalized block starts at a new block on every run, so the cache, which keeps one file per block, can't serve it. Setting `prefetch` (or `--prefetch <file>`) keeps a list of the storage keys earlier runs read, keys only. At startup forklift reads every listed key at the fork's block in bulk: values with `state_queryStorageAt`, 200 keys per request, and key pages with `state_getKeysPaged`, 16 requests at a time.
+
+```sh
+forklift wss://rpc.talisman.xyz/bittensor --prefetch .forklift-reads.ndjson
+```
+
+```yaml
+endpoint: wss://rpc.talisman.xyz/bittensor
+prefetch: .forklift-reads.ndjson
+```
+
+- the first run builds the list: reads that miss it go to the remote node and are added to it, so the next run prefetches them
+- a read of a listed key waits for the prefetch; other reads go to the remote node right away
+- the list only grows; delete it to start over. In CI, persist the file between runs like a cache
+- `--prefetch` only applies to direct mode; with `--config`, set `prefetch:` in the config file
+- the remote can be a pruned node, one without the `archive_v1_*` methods. A pruned node discards the state of blocks older than its pruning window, 256 blocks on a default Substrate node (about 50 minutes on Bittensor), and forklift reads the fork's block for the whole run, so keep each run inside that window. Past it, reads fail with "State already discarded"
+- requests the remote rate limits are retried, waiting 0.5 s and doubling up to 8 s, for about a minute
+
+Measured on Bittensor at the latest finalized block with `wss://rpc.talisman.xyz/bittensor`, a pruned node. "Ready" runs from process start until the prefetch finished. "Stake probe" is the point call and the stake listing described in [Forking Bittensor](#forking-bittensor). "First block" is one `dev_newBlock`, made before the probe. Each prefetched run used the list a cold run left (7,805 reads).
+
+| Run           | Ready | Stake probe | First block | Remote requests |
+| ------------- | ----- | ----------- | ----------- | --------------- |
+| Cold, no list |       | 433 s       | 440 s       | 11,974          |
+| Prefetched    | 7.2 s | 1.8 s       | 156 s       | 744             |
+
+The prefetch itself takes about 5 s: 39 bulk value requests and 90 key pages. The stake probe took 1.7 to 1.8 s in four prefetched runs.
+
+The first block still reads a few hundred keys no earlier run read, because each Bittensor block works on other accounts and subnets. The runtime reads them one at a time, about 0.25 s each: in three prefetched runs the first block took 155 to 175 s, and in a fourth it took more than 9 minutes. Each run adds those keys to the list, 600 to 1,100 reads per run.
+
+This node rate limits a connection to about 1,200 requests a minute. A cold run goes past it and slows down on retries; a prefetched run stays under it.
+
 ## Forking Bittensor
 
 Bittensor's storage maps are large and every remote read takes about 0.3 s, so a cold fork is slow. Pin a block and use a cache so you pay that cost once.
 
 - Use the archive endpoint `wss://archive.chain.opentensor.ai:443`. The public entrypoint (`entrypoint-finney.opentensor.ai`) rejects the archive methods forklift relies on.
 - Pin the block with `-b` / `block:`. Starting from the latest finalized block can fail because the archive node lags behind the finalized height, and the cache is only valid for one block.
+- To fork the latest finalized block on every run instead, use a read list: see [Live forks](#live-forks).
 
 ```sh
 forklift wss://archive.chain.opentensor.ai:443 -b 9639300 --cache .forklift-cache
