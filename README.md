@@ -268,6 +268,8 @@ Measured at block 9639300. "Stake listing" lists the stakes of one coldkey (`Sta
 
 A cold run spends most of its time waiting on one remote read at a time. The first read into a storage item with fewer than 1,000 keys loads the whole item, 64 values at a time, so most of the first block's reads overlap. Reads into larger maps still go one by one: about 800 of them in the first block, and 1,331 reads into a single map in the stake listing.
 
+Listing the entries of a storage item with fewer than 1,000 keys also goes through key pages. Listings of items with 1,000 keys or more still use the archive descendants request, which can stall on the Bittensor archive node.
+
 The warm requests are the block lookup (hash, header, body) and the method list. After both cold runs the cache file held 7,768 records in 11.8 MB.
 
 ## Storage Overrides

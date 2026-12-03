@@ -252,21 +252,27 @@ export const createChain = (
     return prefix === key ? null : prefix;
   };
 
+  const loadPrefixFromOneKeyPage = async (
+    initialBlock: Block,
+    prefix: HexString
+  ) => {
+    if (!sourceKeys || isExhaustive(initialBlock.storageRoot, prefix)) return;
+    try {
+      await sourceKeys.nextKey(prefix, prefix);
+    } catch (error) {
+      if (!stopListingKeysIfUnsupported(error))
+        log.debug(error, "listing the prefix keys failed");
+    }
+  };
+
   const loadSmallStorageItems = (initialBlock: Block, keys: HexString[]) => {
     const itemPrefixes = new Set(
       keys.map(storageItemPrefixOf).filter((prefix) => prefix !== null)
     );
     return Promise.all(
-      [...itemPrefixes].map(async (prefix) => {
-        if (!sourceKeys || isExhaustive(initialBlock.storageRoot, prefix))
-          return;
-        try {
-          await sourceKeys.nextKey(prefix, prefix);
-        } catch (error) {
-          if (!stopListingKeysIfUnsupported(error))
-            log.debug(error, "reading storage item keys one by one");
-        }
-      })
+      [...itemPrefixes].map((prefix) =>
+        loadPrefixFromOneKeyPage(initialBlock, prefix)
+      )
     );
   };
 
@@ -403,6 +409,14 @@ export const createChain = (
     }
 
     storageStats.misses++;
+    await loadPrefixFromOneKeyPage(initialBlock, prefix);
+    const listedNode = getNode(
+      initialBlock.storageRoot,
+      binPrefix,
+      binPrefix.length * 2
+    );
+    if (listedNode?.exhaustive) return listedNode;
+
     const sourceDescendants = await source.getStorageDescendants(prefix);
     return storeWholePrefix(
       initialBlock,

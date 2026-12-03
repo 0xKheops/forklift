@@ -512,6 +512,24 @@ describe("chain.getStorageDescendants", () => {
       new Uint8Array([9])
     );
   });
+
+  test("lists a prefix that fits one key page without the descendants request", async () => {
+    const { chain, calls, hash } = await forkOf("supported");
+
+    const descendants = await chain.getStorageDescendants(hash, smallPrefix);
+
+    expect(Object.keys(descendants)).toEqual([smallPrefix, ...smallKeys]);
+    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 1 });
+  });
+
+  test("lists a prefix larger than one key page with the descendants request", async () => {
+    const { chain, calls, hash } = await forkOf("supported");
+
+    const descendants = await chain.getStorageDescendants(hash, mapPrefix);
+
+    expect(Object.keys(descendants)).toEqual(mapKeys);
+    expect(calls).toEqual({ keysPage: 1, descendants: 1, valueRequests: 0 });
+  });
 });
 
 describe("chain.getStorageDiff", () => {
