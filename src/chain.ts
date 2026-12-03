@@ -200,6 +200,19 @@ export const createChain = (
   const isLoaded = (root: StorageNode, binKey: Uint8Array) =>
     getNode(root, binKey, binKey.length * 2)?.value !== undefined;
 
+  const loadedBlockNode = (
+    block: Block,
+    initialBlock: Block,
+    binKey: Uint8Array
+  ) => {
+    const node =
+      getNode(block.storageRoot, binKey, binKey.length * 2) ??
+      // The initialBlock's storage might mutate as data is loaded from source
+      // and because of the immutable storage structure, newer blocks won't see that state.
+      getNode(initialBlock.storageRoot, binKey, binKey.length * 2);
+    return node?.value !== undefined ? node : null;
+  };
+
   const getStorage = async (
     hash: HexString,
     key: HexString
@@ -208,13 +221,8 @@ export const createChain = (
 
     const block = assertBlock(hash);
     const binKey = Binary.fromHex(key);
-    const node =
-      getNode(block.storageRoot, binKey, binKey.length * 2) ??
-      // The initialBlock's storage might mutate as data is loaded from source
-      // and because of the immutable storage structure, newer blocks won't see that state.
-      getNode(initialBlock.storageRoot, binKey, binKey.length * 2);
-
-    if (node?.value !== undefined) {
+    const node = loadedBlockNode(block, initialBlock, binKey);
+    if (node) {
       storageStats.hits++;
       return node;
     }
@@ -228,7 +236,10 @@ export const createChain = (
         binKey.length * 2,
         sourceResult
       );
-    return getNode(initialBlock.storageRoot, binKey, binKey.length * 2)!;
+    return (
+      loadedBlockNode(block, initialBlock, binKey) ??
+      getNode(initialBlock.storageRoot, binKey, binKey.length * 2)!
+    );
   };
 
   const getStorageBatch = async (
@@ -238,17 +249,9 @@ export const createChain = (
     const initialBlock = await asyncInitialBlock;
     const block = assertBlock(hash);
 
-    const loadedNode = (binKey: Uint8Array) => {
-      const node =
-        getNode(block.storageRoot, binKey, binKey.length * 2) ??
-        // The initialBlock's storage might mutate as data is loaded from source
-        // and because of the immutable storage structure, newer blocks won't see that state.
-        getNode(initialBlock.storageRoot, binKey, binKey.length * 2);
-      return node?.value !== undefined ? node : null;
-    };
     const pending = keys
       .map((key) => ({ key, binKey: Binary.fromHex(key) }))
-      .filter(({ binKey }) => !loadedNode(binKey));
+      .filter(({ binKey }) => !loadedBlockNode(block, initialBlock, binKey));
 
     if (pending.length) storageStats.misses++;
     else storageStats.hits++;
@@ -271,7 +274,7 @@ export const createChain = (
     return keys.map((key) => {
       const binKey = Binary.fromHex(key);
       return (
-        loadedNode(binKey) ??
+        loadedBlockNode(block, initialBlock, binKey) ??
         getNode(initialBlock.storageRoot, binKey, binKey.length * 2)!
       );
     });

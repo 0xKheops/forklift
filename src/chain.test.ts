@@ -164,6 +164,27 @@ describe("chain.getStorage", () => {
       expect(await pending).toEqual(written);
       expect(await read(chain, hash)).toEqual(written);
     });
+
+    for (const value of [written, null])
+      test(`returns the child block's ${value ? "value" : "delete"} written while a ${name} source read is pending`, async () => {
+        const source = memorySource();
+        const { chain, hash } = await forkOf(emptyBlockExecutor(), source);
+        const { hash: child } = await chain.newBlock({
+          parent: hash,
+          unsafeBlockHeight: 2,
+          transactions: [],
+          xcm: { dmp: [], hrmp: {} },
+          storage: {},
+          disableOnIdle: false,
+        });
+        const { started, release } = holdSourceReads(source);
+        const pending = read(chain, child);
+        await started;
+        chain.setStorage(child, { [key]: value });
+        release();
+
+        expect(await pending).toEqual(value);
+      });
   }
 
   test("returns one state for a batch read across a pending write", async () => {
