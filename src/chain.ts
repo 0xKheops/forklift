@@ -220,6 +220,32 @@ export const createChain = (
     return node?.value !== undefined ? node : null;
   };
 
+  const pendingSourceReads = new Map<HexString, Promise<void>>();
+  const readFromSource = (initialBlock: Block, keys: HexString[]) => {
+    const unread = [...new Set(keys)].filter(
+      (key) => !pendingSourceReads.has(key)
+    );
+    if (unread.length) {
+      const values = source.getStorageBatch(unread);
+      unread.forEach((key, i) => {
+        const binKey = Binary.fromHex(key);
+        const read = values
+          .then((loaded) => {
+            if (!isLoaded(initialBlock.storageRoot, binKey))
+              initialBlock.storageRoot = insertValue(
+                initialBlock.storageRoot,
+                binKey,
+                binKey.length * 2,
+                loaded[i]!
+              );
+          })
+          .finally(() => pendingSourceReads.delete(key));
+        pendingSourceReads.set(key, read);
+      });
+    }
+    return Promise.all(keys.map((key) => pendingSourceReads.get(key)));
+  };
+
   const getStorage = async (
     hash: HexString,
     key: HexString
@@ -235,14 +261,7 @@ export const createChain = (
     }
     storageStats.misses++;
 
-    const sourceResult = await source.getStorage(key);
-    if (!isLoaded(initialBlock.storageRoot, binKey))
-      initialBlock.storageRoot = insertValue(
-        initialBlock.storageRoot,
-        binKey,
-        binKey.length * 2,
-        sourceResult
-      );
+    await readFromSource(initialBlock, [key]);
     return (
       loadedBlockNode(block, initialBlock, binKey) ??
       getNode(initialBlock.storageRoot, binKey, binKey.length * 2)!
@@ -263,20 +282,10 @@ export const createChain = (
     if (pending.length) storageStats.misses++;
     else storageStats.hits++;
 
-    const loadedResults = await (pending.length
-      ? source.getStorageBatch(pending.map(({ key }) => key))
-      : Promise.resolve([]));
-
-    loadedResults.forEach((res, i) => {
-      const { binKey } = pending[i]!;
-      if (!isLoaded(initialBlock.storageRoot, binKey))
-        initialBlock.storageRoot = insertValue(
-          initialBlock.storageRoot,
-          binKey,
-          binKey.length * 2,
-          res
-        );
-    });
+    await readFromSource(
+      initialBlock,
+      pending.map(({ key }) => key)
+    );
 
     return keys.map((key) => {
       const binKey = Binary.fromHex(key);

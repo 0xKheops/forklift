@@ -34,6 +34,7 @@ const memorySource = (keysPage: "supported" | "unsupported" | "absent") => {
   const keysUnder = (prefix: HexString) =>
     sortedKeys.filter((key) => key.startsWith(prefix));
   const calls = { keysPage: 0, descendants: 0, valueRequests: 0 };
+  const readKeys: HexString[] = [];
 
   const source: Source = {
     block: Promise.resolve({
@@ -49,10 +50,12 @@ const memorySource = (keysPage: "supported" | "unsupported" | "absent") => {
     }),
     getStorage: async (key) => {
       calls.valueRequests++;
+      readKeys.push(key);
       return storage.get(key) ?? null;
     },
     getStorageBatch: async (keys) => {
       calls.valueRequests++;
+      readKeys.push(...keys);
       return keys.map((key) => storage.get(key) ?? null);
     },
     getStorageDescendants: async (prefix) => {
@@ -64,7 +67,7 @@ const memorySource = (keysPage: "supported" | "unsupported" | "absent") => {
     getChainSpecData: () => new Promise(() => {}),
     destroy: () => {},
   };
-  if (keysPage === "absent") return { source, calls };
+  if (keysPage === "absent") return { source, calls, readKeys };
 
   source.getKeysPage = async (prefix, startKey, count) => {
     calls.keysPage++;
@@ -74,7 +77,7 @@ const memorySource = (keysPage: "supported" | "unsupported" | "absent") => {
       .filter((key) => key > startKey)
       .slice(0, count);
   };
-  return { source, calls };
+  return { source, calls, readKeys };
 };
 
 const idleExecutor: Executor = {
@@ -131,11 +134,12 @@ const forkOf = async (
   keysPage: "supported" | "unsupported" | "absent",
   executor = idleExecutor
 ) => {
-  const { source, calls } = memorySource(keysPage);
+  const { source, calls, readKeys } = memorySource(keysPage);
   const chain = createChain(source, executor, pino({ level: "silent" }));
   const hash = await firstValueFrom(chain.finalized$);
   calls.valueRequests = 0;
-  return { chain, calls, hash, source };
+  readKeys.length = 0;
+  return { chain, calls, readKeys, hash, source };
 };
 
 const holdSourceReads = (source: Source) => {
@@ -156,8 +160,8 @@ const holdSourceReads = (source: Source) => {
 };
 
 const forkWithHeldReads = async () => {
-  const { chain, hash, source } = await forkOf("absent");
-  return { chain, hash, ...holdSourceReads(source) };
+  const { chain, hash, source, readKeys } = await forkOf("absent");
+  return { chain, hash, readKeys, ...holdSourceReads(source) };
 };
 
 const buildingFork = async (
@@ -250,6 +254,40 @@ describe("chain.getStorage", () => {
       written,
       written,
     ]);
+  });
+
+  test("reads a key once while its source read is pending", async () => {
+    const { chain, hash, readKeys, started, release } =
+      await forkWithHeldReads();
+    const other = mapKeys[1]!;
+    const pending = Promise.all([
+      reads.single(chain, hash),
+      reads.batch(chain, hash),
+      chain.getStorageBatch(hash, [other, key]),
+      reads.single(chain, hash),
+    ]);
+    await started;
+    release();
+
+    const [single, batch, [otherNode, keyNode], again] = await pending;
+    expect([single, batch, keyNode!.value, again]).toEqual(
+      Array(4).fill(Binary.fromText(key))
+    );
+    expect(otherNode!.value).toEqual(Binary.fromText(other));
+    expect(readKeys.toSorted()).toEqual([key, other]);
+  });
+
+  test("keeps a value set while a shared source read is pending", async () => {
+    const { chain, hash, started, release } = await forkWithHeldReads();
+    const pending = Promise.all([
+      reads.single(chain, hash),
+      reads.batch(chain, hash),
+    ]);
+    await started;
+    chain.setStorage(hash, { [key]: written });
+    release();
+
+    expect(await pending).toEqual([written, written]);
   });
 });
 
@@ -388,7 +426,11 @@ describe("chain.getNextKey", () => {
         };
       source.getStorageDescendants = hold(source.getStorageDescendants);
       if (source.getKeysPage) source.getKeysPage = hold(source.getKeysPage);
-      const chain = createChain(source, idleExecutor, pino({ level: "silent" }));
+      const chain = createChain(
+        source,
+        idleExecutor,
+        pino({ level: "silent" })
+      );
       const hash = await firstValueFrom(chain.finalized$);
       const [deletedSourceKey, liveSourceKey] = mapKeys as [
         HexString,
