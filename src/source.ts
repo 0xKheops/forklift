@@ -75,6 +75,16 @@ const MAX_RETRY_AFTER_MS = 8_000;
 const isRpcError = (error: unknown, code: number): error is RpcError =>
   error instanceof RpcError && error.code === code;
 
+const requestedRetryAfterMs = (error: RpcError) => {
+  const requested = (error.data as { retry_after_ms?: unknown } | undefined)
+    ?.retry_after_ms;
+  return typeof requested === "number" &&
+    Number.isFinite(requested) &&
+    requested >= 0
+    ? requested
+    : undefined;
+};
+
 const isRateLimited = (error: unknown): error is RpcError =>
   error instanceof RpcError && RATE_LIMITED.has(error.code);
 
@@ -128,9 +138,10 @@ export const wsSource = (
         return await substrateClient.request<T>(method, params);
       } catch (error) {
         if (!isRateLimited(error) || retries >= RATE_LIMIT_RETRIES) throw error;
-        const retryAfterMs =
-          error.data?.retry_after_ms ??
-          Math.min(FIRST_RETRY_AFTER_MS * 2 ** retries, MAX_RETRY_AFTER_MS);
+        const retryAfterMs = Math.min(
+          requestedRetryAfterMs(error) ?? FIRST_RETRY_AFTER_MS * 2 ** retries,
+          MAX_RETRY_AFTER_MS
+        );
         log.debug({ method, retryAfterMs }, "rate limited, retrying");
         await new Promise((resolve) => setTimeout(resolve, retryAfterMs));
       }

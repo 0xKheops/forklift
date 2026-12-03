@@ -168,6 +168,37 @@ describe("wsSource.getKeysPage", () => {
     expect(third - second).toBeGreaterThanOrEqual(950);
   });
 
+  test("waits at most 8 s however long the remote asks", async () => {
+    const retryDelays = new Set<unknown>([3_600_000, "soon", 8_000, 1_000]);
+    const delays: unknown[] = [];
+    const setTimeoutBefore = globalThis.setTimeout;
+    globalThis.setTimeout = ((handler: () => void, ms: unknown) => {
+      if (!retryDelays.has(ms)) return setTimeoutBefore(handler, ms as number);
+      delays.push(ms);
+      return setTimeoutBefore(handler, 0);
+    }) as typeof setTimeout;
+    let requests = 0;
+    const source = sourceOf(
+      fakeRemote((method) =>
+        method === "state_getKeysPaged" && ++requests < 3
+          ? {
+              error: {
+                ...rateLimited,
+                data: { retry_after_ms: requests === 1 ? 3_600_000 : "soon" },
+              },
+            }
+          : { result: ["0xaa01"] }
+      )
+    );
+
+    try {
+      expect(await source.getKeysPage!("0xaa", "0xaa", 10)).toEqual(["0xaa01"]);
+    } finally {
+      globalThis.setTimeout = setTimeoutBefore;
+    }
+    expect(delays).toEqual([8_000, 1_000]);
+  });
+
   test("gives up on a remote that stays rate limited", async () => {
     let requests = 0;
     const source = sourceOf(
@@ -260,7 +291,10 @@ describe("wsSource.getStorageBatch", () => {
         result: [
           {
             block: at,
-            changes: lowercase.map((key) => [key, key === "0xaabb" ? key : null]),
+            changes: lowercase.map((key) => [
+              key,
+              key === "0xaabb" ? key : null,
+            ]),
           },
         ],
       };
