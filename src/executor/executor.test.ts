@@ -42,4 +42,24 @@ describe("runtime next key", () => {
       })
     ).toEqual([key("01"), key("02"), key("07"), key("08")]);
   });
+
+  test("stops looking up deleted stored keys past a key set during the call", async () => {
+    const lookups: HexString[] = [];
+    const callback = createJsCallback(
+      {
+        ...storage,
+        getNextKey: (prefix: HexString, after: HexString) => {
+          lookups.push(after);
+          return storage.getNextKey(prefix, after);
+        },
+      },
+      {
+        [key("00")]: "0x00",
+        ...Object.fromEntries(storedKeys.map((stored) => [stored, null])),
+      }
+    );
+
+    expect(await callback.getNextKey(prefix, prefix)).toBe(key("00"));
+    expect(lookups).toEqual([prefix]);
+  });
 });

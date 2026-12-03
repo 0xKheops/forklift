@@ -384,6 +384,18 @@ describe("chain.getNextKey", () => {
     ]);
   });
 
+  test("stops paging through deleted keys past a key set on the block", async () => {
+    const { chain, calls, hash } = await forkOf("supported");
+    const blockKey: HexString = `${mapPrefix}00`;
+    chain.setStorage(hash, {
+      [blockKey]: new Uint8Array([1]),
+      ...Object.fromEntries(mapKeys.map((key) => [key, null])),
+    });
+
+    expect(await chain.getNextKey(hash, mapPrefix, mapPrefix)).toBe(blockKey);
+    expect(calls).toEqual({ keysPage: 1, descendants: 0 });
+  });
+
   test.each(["supported", "unsupported", "absent"] as const)(
     "starts at the prefix when the cursor sorts before it (key listing %s)",
     async (keysPage) => {

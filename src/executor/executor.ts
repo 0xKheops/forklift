@@ -85,12 +85,18 @@ export const createJsCallback = (
       prefix =
         prefix.length < MIN_PREFIX_LEN ? key.slice(0, MIN_PREFIX_LEN) : prefix;
 
-      let fromStorage = await storage.getNextKey(prefix, key);
-      while (fromStorage && overlay[fromStorage] === null)
-        fromStorage = await storage.getNextKey(prefix, fromStorage);
       const fromOverlay = Object.keys(overlay)
         .filter((k) => k > key && k.startsWith(prefix) && overlay[k] !== null)
         .sort()[0];
+      const precedesOverlay = (candidate: HexString) =>
+        !fromOverlay || candidate < fromOverlay;
+      let fromStorage = await storage.getNextKey(prefix, key);
+      while (
+        fromStorage &&
+        precedesOverlay(fromStorage) &&
+        overlay[fromStorage] === null
+      )
+        fromStorage = await storage.getNextKey(prefix, fromStorage);
 
       return [fromStorage, fromOverlay].filter((k) => k != null).sort()[0];
     },

@@ -448,10 +448,16 @@ export const createChain = (
       );
     };
 
-    let fromSource = await nextSourceKey(prefix, key);
-    while (fromSource && isDeletedInBlock(fromSource))
-      fromSource = await nextSourceKey(prefix, fromSource);
     const fromBlock = nextKeyWithValue(block.storageRoot, prefix, key);
+    const precedesBlockKey = (candidate: HexString) =>
+      !fromBlock || candidate < fromBlock;
+    let fromSource = await nextSourceKey(prefix, key);
+    while (
+      fromSource &&
+      precedesBlockKey(fromSource) &&
+      isDeletedInBlock(fromSource)
+    )
+      fromSource = await nextSourceKey(prefix, fromSource);
 
     return [fromSource, fromBlock].filter((k) => k !== null).sort()[0] ?? null;
   };

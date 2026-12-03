@@ -139,7 +139,7 @@ interface Chain {
 - Newer blocks check both their own trie AND initialBlock's trie (for newly loaded data)
 - `setStorage` directly modifies a block's storageRoot (for staging changes); `null` values trigger soft-deletes
 - Loading descendants from the source never overwrites values already in `initialBlock.storageRoot`, so `setStorage` changes on the initial block survive
-- `getNextKey` walks keys lazily: when the prefix is exhaustive in the block's (or initial block's) trie it answers from the trie; otherwise it merges the next source key (skipping keys soft-deleted in the block) with the next key that has a value in the block's trie. A `key` that sorts before `prefix` starts the walk at `prefix` itself
+- `getNextKey` walks keys lazily: when the prefix is exhaustive in the block's (or initial block's) trie it answers from the trie; otherwise it merges the next source key (skipping keys soft-deleted in the block, but only up to the block's own next key) with the next key that has a value in the block's trie. A `key` that sorts before `prefix` starts the walk at `prefix` itself
 - Source keys come from `getKeysPage`, cached per prefix in pages of `KEYS_PAGE_SIZE` (`src/source-keys.ts`), so walking a page costs one request. Sources without it, or whose remote rejects it (`KeysPageUnsupportedError`, logged once), load the whole prefix with `getStorageDescendants` instead
 - `Chain.newBlock` takes a `type` and a `CreateBlockParams` (parent, transactions, xcm, storage, disableOnIdle, unsafeBlockHeight); `storage` overrides are applied to the parent trie before block execution so the runtime sees them
 - `changeFinalized` validates the block is a descendant of current finalized, updates best if needed
@@ -290,7 +290,7 @@ const version = await getRuntimeVersion(codeBytes);
 **JsCallback implementation:**
 
 - `getStorage` — checks `storageOverrides` first, then delegates to `chain.getStorage`
-- `getNextKey` — asks the storage for the next key (`RuntimeCallParams.storage.getNextKey`, backed by `chain.getNextKey`), skipping keys the overlay deletes, and returns the smaller of it and the next key the overlay sets
+- `getNextKey` — asks the storage for the next key (`RuntimeCallParams.storage.getNextKey`, backed by `chain.getNextKey`), skipping keys the overlay deletes until it passes the next key the overlay sets, and returns the smaller of the two
 - `offchainTimestamp` — returns `Date.now()`
 - `offchainRandomSeed` — returns crypto random bytes
 - `offchainGetStorage`, `offchainSubmitTransaction` — not implemented (return undefined/false)
