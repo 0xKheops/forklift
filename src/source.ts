@@ -161,8 +161,22 @@ export const wsSource = (
   };
 
   const inBatchReadTurn = limitConcurrency(STORAGE_READ_CONCURRENCY);
-  const readValueInTurn = (blockHash: HexString, key: HexString) =>
-    inBatchReadTurn(() => readValue(blockHash, key));
+  const readValuesInTurn = (blockHash: HexString, keys: HexString[]) => {
+    let failure: unknown;
+    return Promise.all(
+      keys.map((key) =>
+        inBatchReadTurn(async () => {
+          if (failure) throw failure;
+          try {
+            return await readValue(blockHash, key);
+          } catch (error) {
+            failure ??= error;
+            throw error;
+          }
+        })
+      )
+    );
+  };
 
   const readValuesInBulk = async (blockHash: HexString, keys: HexString[]) => {
     const changeSets = await mapConcurrently(
@@ -178,14 +192,19 @@ export const wsSource = (
         )
       )
     );
-    return Promise.all(
-      keys.map((key) => {
-        const answered = key.toLowerCase();
-        if (!values.has(answered)) return readValueInTurn(blockHash, key);
-        const value = values.get(answered);
-        return value ? Binary.fromHex(value) : null;
-      })
+    const omitted = [
+      ...new Set(keys.filter((key) => !values.has(key.toLowerCase()))),
+    ];
+    const omittedValues = await readValuesInTurn(blockHash, omitted);
+    const readOnTheirOwn = new Map(
+      omitted.map((key, i) => [key, omittedValues[i]!])
     );
+    return keys.map((key) => {
+      const answered = key.toLowerCase();
+      if (!values.has(answered)) return readOnTheirOwn.get(key)!;
+      const value = values.get(answered);
+      return value ? Binary.fromHex(value) : null;
+    });
   };
   let readsInBulk = true;
 
@@ -255,7 +274,7 @@ export const wsSource = (
           readsInBulk = false;
         }
       }
-      return Promise.all(keys.map((key) => readValueInTurn(blockHash, key)));
+      return readValuesInTurn(blockHash, keys);
     },
 
     async getStorageDescendants(

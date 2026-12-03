@@ -446,6 +446,41 @@ describe("wsSource on a remote without archive methods", () => {
     }
   }, 5000);
 
+  test("stops sending a batch's queued reads once one of them fails", async () => {
+    let reads = 0;
+    const remote = fakeRemote(
+      async (method, subscription) => {
+        if (method === "state_queryStorageAt") return { error: methodNotFound };
+        if (method !== "state_getStorage") return { result: subscription };
+        reads++;
+        await Bun.sleep(5);
+        return { error: { code: 4003, message: "State already discarded" } };
+      },
+      (method) =>
+        method === "chain_subscribeFinalizedHeads" ? [legacyHeader] : [],
+      ["chain_getHeader", "chain_getBlock", "state_getStorage"]
+    );
+    const source = wsSource(`ws://localhost:${remote.port}`, {
+      atBlock: blockHash,
+      logger: pino({ level: "silent" }),
+    });
+    const keys = Array.from(
+      { length: 2_000 },
+      (_, i): HexString => `0xaa${i.toString(16).padStart(4, "0")}`
+    );
+
+    try {
+      await expect(source.getStorageBatch(keys)).rejects.toMatchObject({
+        code: 4003,
+      });
+      await Bun.sleep(50);
+      expect(reads).toBeLessThanOrEqual(128);
+    } finally {
+      source.destroy();
+      remote.stop(true);
+    }
+  }, 5000);
+
   test("reads at most 64 keys on their own at a time across batches", async () => {
     let inFlight = 0;
     let mostInFlight = 0;
