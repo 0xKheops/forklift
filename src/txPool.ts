@@ -20,6 +20,10 @@ type Validation = {
   priority: bigint;
 };
 type BlockTxPool = Map<Uint8Array, Promise<Validation>>;
+export type TransactionValidityError = {
+  type: "Invalid" | "Unknown";
+  value: { type: string; value?: number };
+};
 export type TxValidity = ResultPayload<
   {
     priority: bigint;
@@ -27,7 +31,7 @@ export type TxValidity = ResultPayload<
     provides: Array<Uint8Array>;
     requires: Array<Uint8Array>;
   },
-  {}
+  TransactionValidityError
 >;
 
 /**

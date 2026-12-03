@@ -973,7 +973,7 @@ describe("legacy author_* methods", () => {
       expect((await rpc.response(method, ["0xff00"])).error).toEqual({
         code: 1010,
         message: "Invalid Transaction",
-        data: "BadProof",
+        data: "Transaction has a bad signature",
       });
       expect((await rpc.response(method, ["0xfe00"])).error).toEqual({
         code: 1011,
@@ -982,6 +982,51 @@ describe("legacy author_* methods", () => {
       });
     }
     expect(world.submitted).toEqual([]);
+  });
+
+  test("validity errors carry the node's error data", async () => {
+    const world = createWorld({ withTxPool: true });
+    const rpc = connect(world.provider);
+    const rejections: Record<HexString, unknown> = {
+      "0x0401": Enum("Invalid", Enum("Stale")),
+      "0x0402": Enum("Invalid", Enum("Call")),
+      "0x0403": Enum("Invalid", Enum("Custom", 3)),
+      "0x0404": Enum("Unknown", Enum("NoUnsignedValidator")),
+      "0x0405": Enum("Unknown", Enum("Custom", 7)),
+    };
+    await answerValidations(world, (tx) => ({
+      success: false,
+      value: rejections[tx],
+    }));
+
+    const errors = [];
+    for (const tx of Object.keys(rejections))
+      errors.push((await rpc.response("author_submitExtrinsic", [tx])).error);
+
+    expect(errors).toEqual([
+      {
+        code: 1010,
+        message: "Invalid Transaction",
+        data: "Transaction is outdated",
+      },
+      {
+        code: 1010,
+        message: "Invalid Transaction",
+        data: "Transaction call is not expected",
+      },
+      { code: 1010, message: "Invalid Transaction", data: "Custom error: 3" },
+      {
+        code: 1011,
+        message: "Unknown Transaction Validity",
+        data: "NoUnsignedValidator",
+      },
+      {
+        code: 1011,
+        message: "Unknown Transaction Validity",
+        data: "Custom(7)",
+      },
+    ]);
+    world.txPool.destroy();
   });
 
   test("extrinsics that are not whole hex bytes are rejected as invalid params", async () => {

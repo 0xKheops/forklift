@@ -16,6 +16,7 @@ import {
   type Observable,
 } from "rxjs";
 import { finalizedAndPruned$ } from "../../chain";
+import type { TransactionValidityError } from "../../txPool";
 import type { ServerContext } from "../rpc_utils";
 import { legacyMethod, RpcError } from "./method";
 
@@ -26,10 +27,37 @@ type ExtrinsicUpdate =
   | { retracted: HexString }
   | { finalized: HexString };
 
-const enumPath = (value: unknown): string[] =>
-  value && typeof value === "object" && "type" in value
-    ? [String(value.type), ...enumPath((value as { value?: unknown }).value)]
-    : [];
+const invalidTransactionText: Record<string, string> = {
+  Call: "Transaction call is not expected",
+  Future: "Transaction will be valid in the future",
+  Stale: "Transaction is outdated",
+  BadProof: "Transaction has a bad signature",
+  AncientBirthBlock: "Transaction has an ancient birth block",
+  ExhaustsResources: "Transaction would exhaust the block limits",
+  Payment: "Inability to pay some fees (e.g. account balance too low)",
+  BadMandatory: "A call was labelled as mandatory, but resulted in an Error.",
+  MandatoryValidation:
+    "Transaction dispatch is mandatory; transactions must not be validated.",
+  BadSigner: "Invalid signing address",
+  IndeterminateImplicit: "The implicit data was unable to be calculated",
+  UnknownOrigin: "The transaction extension did not authorize any origin",
+};
+
+const validityError = ({ type, value: reason }: TransactionValidityError) => {
+  if (type === "Unknown")
+    return new RpcError(
+      1011,
+      "Unknown Transaction Validity",
+      reason.type === "Custom" ? `Custom(${reason.value})` : reason.type
+    );
+  return new RpcError(
+    1010,
+    "Invalid Transaction",
+    reason.type === "Custom"
+      ? `Custom error: ${reason.value}`
+      : invalidTransactionText[reason.type] ?? reason.type
+  );
+};
 
 const acceptExtrinsic = async (
   extrinsic: HexString | undefined,
@@ -40,12 +68,7 @@ const acceptExtrinsic = async (
   const tx = Binary.fromHex(extrinsic);
   const best = chain.getBlock(await firstValueFrom(chain.best$))!;
   const validity = await txPool.validateTx(best, tx);
-  if (!validity.success) {
-    const [kind, ...reason] = enumPath(validity.value);
-    throw kind === "Unknown"
-      ? new RpcError(1011, "Unknown Transaction Validity", reason.join("."))
-      : new RpcError(1010, "Invalid Transaction", reason.join("."));
-  }
+  if (!validity.success) throw validityError(validity.value);
   return tx;
 };
 
