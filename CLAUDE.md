@@ -245,6 +245,7 @@ Validates and orders transactions for inclusion in blocks.
 interface TxPool {
   addTx(tx: Uint8Array): Promise<void>;
   validateTx(block: Block, tx: Uint8Array): Promise<TxValidity>;
+  getProvidedTags(block: Block): Promise<Set<HexString>>;
   getTxsForBlock(block: Block): Promise<Uint8Array[]>;
   destroy(): void;
   txAdded$: Observable<void>;
@@ -258,6 +259,7 @@ interface TxPool {
 - Pruned blocks' tx pools are cleared
 - `getTxsForBlock` awaits all pending validations, prunes invalid txs, then topologically sorts by `requires`/`provides` tags, with priority-based ordering within groups
 - `txAdded$` emits after a tx is added, allowing forklift to auto-build blocks
+- `getProvidedTags(block)` waits for the block's pending validations and returns every tag its valid transactions provide
 - `validateTx` runs `TaggedTransactionQueue_validate_transaction` at one block without touching the pool; the legacy `author_*` methods use it to reject invalid extrinsics before `addTx`
 
 ### Pre-queries (`src/prequeries.ts`)
@@ -516,7 +518,7 @@ The pre-spec dialect that polkadot-js style clients (e.g. the Talisman extension
   - `state_runtimeVersion`: current runtime, then each runtime change (compared by value)
   - `author_extrinsicUpdate`: `"ready"`, `{ inBlock }`, `{ retracted }` when that block is pruned, `{ finalized }` (then the subscription ends)
 - `author_submitExtrinsic` and `author_submitAndWatchExtrinsic` validate at best first and fail without pooling: `1010 Invalid Transaction` for an invalid transaction, `1011 Unknown Transaction Validity` for an unknown validity, with the inner reason (e.g. `BadProof`) in `data`
-- `system_accountNextIndex` is the on-chain `AccountNonceApi_account_nonce` at best; it ignores pooled transactions
+- `system_accountNextIndex` starts from the on-chain `AccountNonceApi_account_nonce` at best and advances while the best block's pool provides the tag `account ++ encode(nonce)` (the tag `CheckNonce` provides), so pooled transactions are counted like on a real node
 - Not implemented: `state_getKeys`, `state_getKeysPaged`, `system_version`
 
 ### chainSpec_v1 RPC (`src/rpc/chainSpec_v1.ts`)

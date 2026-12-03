@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  AccountId,
   Blake2256,
   blockHeader,
   Bytes,
@@ -23,10 +24,11 @@ import { mergeUint8 } from "polkadot-api/utils";
 import { BehaviorSubject, filter, Subject } from "rxjs";
 import type { Block } from "../../block-builder/create-block";
 import type { Chain } from "../../chain";
+import { getCallCodec, setBlockMeta } from "../../codecs";
 import type { RuntimeVersion } from "../../executor/interface";
 import { createServer } from "../../serve";
 import type { Source } from "../../source";
-import type { TxPool, TxValidity } from "../../txPool";
+import { createTxPool, type TxPool, type TxValidity } from "../../txPool";
 
 const FORK_HEIGHT = 100;
 const NUMBER_KEY: HexString = "0x01";
@@ -112,7 +114,12 @@ const createRemote = () => {
   return { genesis: hashOf(headers[0]!), tip: parent, archive, runtimeCalls };
 };
 
-const createWorld = () => {
+const assetHubMetadata = new URL(
+  "../../../.papi/metadata/parachain.scale",
+  import.meta.url
+);
+
+const createWorld = ({ withTxPool = false } = {}) => {
   const remote = createRemote();
   const storage = new Map<HexString, Record<HexString, HexString>>();
   const blocks$ = new BehaviorSubject<Record<HexString, Block>>({});
@@ -167,17 +174,28 @@ const createWorld = () => {
         return { value: value ? Binary.fromHex(value) : undefined };
       }),
     executor: {
-      runRuntimeCall: async ({ call }: { call: string }) => ({
-        result:
-          call === "Metadata_metadata"
-            ? Binary.toHex(Bytes().enc(Binary.fromText("metadata")))
-            : Binary.toHex(Binary.fromText(call)),
+      runRuntimeCall: async ({
+        call,
+        params,
+      }: {
+        call: string;
+        params: HexString;
+      }) => ({
+        result: runtimeCalls[call]
+          ? await runtimeCalls[call](params)
+          : call === "Metadata_metadata"
+          ? Binary.toHex(Bytes().enc(Binary.fromText("metadata")))
+          : Binary.toHex(Binary.fromText(call)),
       }),
     },
   } as unknown as Chain;
+  const runtimeCalls: Record<
+    string,
+    (params: HexString) => HexString | Promise<HexString>
+  > = {};
 
   const submitted: Uint8Array[] = [];
-  const txPool = {
+  const fakeTxPool = {
     validateTx: async (_block: Block, tx: Uint8Array): Promise<TxValidity> =>
       tx[0] === 0xff
         ? { success: false, value: Enum("Invalid", Enum("BadProof")) }
@@ -191,6 +209,12 @@ const createWorld = () => {
       submitted.push(tx);
     },
   } as unknown as TxPool;
+  if (withTxPool) {
+    runtimeCalls.Metadata_metadata_at_version = async () =>
+      Binary.toHex(await Bun.file(assetHubMetadata).bytes());
+    setBlockMeta(chain, forkBase);
+  }
+  const txPool = withTxPool ? createTxPool(chain) : fakeTxPool;
 
   const source = {
     getChainSpecData: async () => ({
@@ -230,6 +254,7 @@ const createWorld = () => {
         ...options.values,
       }
     );
+    if (withTxPool) setBlockMeta(chain, block);
     newBlocks$.next(block.hash);
     return block.hash;
   };
@@ -241,10 +266,37 @@ const createWorld = () => {
     provider,
     source,
     chain,
+    runtimeCalls,
+    txPool,
     newBlocks$,
     addBlock,
     setBest: (hash: HexString) => best.next(hash),
     finalize: (hash: HexString) => finalized.next(hash),
+  };
+};
+
+type World = ReturnType<typeof createWorld>;
+
+const validTx = (provides: Uint8Array[], requires: Uint8Array[] = []) => ({
+  success: true,
+  value: { priority: 1n, longevity: 64n, provides, requires, propagate: true },
+});
+const staleTx = { success: false, value: Enum("Invalid", Enum("Stale")) };
+
+const answerValidations = async (
+  world: World,
+  validity: (tx: HexString, at: HexString) => unknown
+) => {
+  const codec = (await getCallCodec(
+    world.forkBase,
+    "TaggedTransactionQueue",
+    "validate_transaction"
+  ))!;
+  world.runtimeCalls.TaggedTransactionQueue_validate_transaction = (params) => {
+    const [, tx, at] = codec.args.dec(params);
+    return Binary.toHex(
+      codec.value.enc(validity(Binary.toHex(Binary.toOpaque(tx)), at))
+    );
   };
 };
 
@@ -687,6 +739,32 @@ describe("legacy system_* methods", () => {
     expect(methods).toContain("chain_subscribeNewHeads");
     expect(methods).toContain("chain_unsubscribeNewHeads");
     expect(methods).toContain("author_unwatchExtrinsic");
+  });
+});
+
+describe("system_accountNextIndex", () => {
+  test("counts the account's ready transactions at best after its on-chain nonce", async () => {
+    const world = createWorld({ withTxPool: true });
+    const rpc = connect(world.provider);
+    const account = new Uint8Array(32).fill(42);
+    const nonceTag = (nonce: number) => mergeUint8([account, u32.enc(nonce)]);
+    world.runtimeCalls.AccountNonceApi_account_nonce = () => u32Hex(7);
+    const pooledNonces: Record<HexString, number> = {
+      "0x0407": 7,
+      "0x0408": 8,
+      "0x040a": 10,
+    };
+    await answerValidations(world, (tx) => {
+      const nonce = pooledNonces[tx]!;
+      return validTx([nonceTag(nonce)], nonce > 7 ? [nonceTag(nonce - 1)] : []);
+    });
+    const address = AccountId().dec(account);
+
+    expect(await rpc.request("system_accountNextIndex", [address])).toBe(7);
+    for (const tx of ["0x0408", "0x040a", "0x0407"])
+      await rpc.request("author_submitExtrinsic", [tx]);
+    expect(await rpc.request("system_accountNextIndex", [address])).toBe(9);
+    world.txPool.destroy();
   });
 });
 

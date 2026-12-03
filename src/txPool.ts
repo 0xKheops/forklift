@@ -38,6 +38,7 @@ export type TxValidity = ResultPayload<
 export interface TxPool {
   addTx: (tx: Uint8Array) => Promise<void>;
   validateTx: (block: Block, tx: Uint8Array) => Promise<TxValidity>;
+  getProvidedTags: (block: Block) => Promise<Set<HexString>>;
   getTxsForBlock: (block: Block) => Promise<Uint8Array[]>;
   destroy: () => void;
 
@@ -208,6 +209,18 @@ export const createTxPool = (
       txAdded$.next();
     },
     validateTx,
+    getProvidedTags: async (block) => {
+      const validations = await Promise.allSettled(
+        blocksTxPool[block.hash]?.values() ?? []
+      );
+      return new Set(
+        validations.flatMap((validation) =>
+          validation.status === "fulfilled"
+            ? [...validation.value.provides]
+            : []
+        )
+      );
+    },
     getTxsForBlock: async (block) => {
       const blockTxPool = blocksTxPool[block.hash];
       if (!blockTxPool) return [];
