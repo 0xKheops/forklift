@@ -1,6 +1,7 @@
 import { program } from "commander";
 import { createWsServer } from "../server/node";
-import { cachedSource, forklift, wsSource } from "../src";
+import { forklift, wsSource } from "../src";
+import { cachedSource } from "../src/cached-source";
 import { loadConfig } from "./config.ts";
 import { log, logger } from "./log.ts";
 import { runFromConfig } from "./runFromConfig.ts";

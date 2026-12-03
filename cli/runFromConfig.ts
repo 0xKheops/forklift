@@ -24,13 +24,8 @@ import {
   tap,
 } from "rxjs";
 import { createWsServer } from "../server/node";
-import {
-  cachedSource,
-  forklift,
-  forkliftSource,
-  fromWorker,
-  wsSource,
-} from "../src";
+import { forklift, forkliftSource, fromWorker, wsSource } from "../src";
+import { cachedSource } from "../src/cached-source";
 import type {
   ParsedChainConfig,
   ParsedConfig,
