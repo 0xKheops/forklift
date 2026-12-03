@@ -3,9 +3,19 @@ import { combineLatest, firstValueFrom, map, merge, take } from "rxjs";
 import type { Chain } from "../../chain";
 import type { ServerContext } from "../rpc_utils";
 import { nullIfUnknownBlock, readBlock, toJsonHeader } from "./block";
-import { legacyMethod } from "./method";
+import { legacyMethod, RpcError } from "./method";
 
 type BlockNumber = number | HexString;
+
+const blockHeight = (value: unknown) => {
+  const height =
+    typeof value === "string" && /^(0x)?[0-9a-fA-F]+$/.test(value)
+      ? parseInt(value, 16)
+      : value;
+  if (typeof height !== "number" || !Number.isSafeInteger(height) || height < 0)
+    throw new RpcError(-32602, `Invalid block height ${value}`);
+  return height;
+};
 
 export const chain_getBlockHash = legacyMethod<
   [BlockNumber | BlockNumber[] | null]
@@ -23,8 +33,8 @@ export const chain_getBlockHash = legacyMethod<
     return (await source.archive?.getHashByHeight(height))?.[0] ?? null;
   };
   return Array.isArray(height)
-    ? Promise.all(height.map((item) => hashAt(Number(item))))
-    : hashAt(Number(height));
+    ? Promise.all(height.map((item) => hashAt(blockHeight(item))))
+    : hashAt(blockHeight(height));
 });
 
 export const chain_getHeader = legacyMethod<[HexString | null]>(

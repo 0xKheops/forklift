@@ -391,6 +391,39 @@ describe("legacy chain_* methods", () => {
     ).toEqual([world.remote.tip, child, null]);
   });
 
+  test("chain_getBlockHash reads unprefixed strings as hex, like a node", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(
+      await rpc.request("chain_getBlockHash", [["10", "a", "64"]])
+    ).toEqual([
+      await rpc.request("chain_getBlockHash", [16]),
+      await rpc.request("chain_getBlockHash", [10]),
+      world.forkBase.hash,
+    ]);
+  });
+
+  test("chain_getBlockHash rejects heights that are not block numbers", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    for (const height of [
+      true,
+      -1,
+      1.5,
+      "0x",
+      "xyz",
+      "0xfffffffffffffffff",
+      {},
+      [1, false],
+      [null],
+    ])
+      expect(
+        (await rpc.response("chain_getBlockHash", [height])).error?.code
+      ).toBe(-32602);
+  });
+
   test("chain_getHeader returns a JSON header that re-encodes to the block hash", async () => {
     const world = createWorld();
     const rpc = connect(world.provider);

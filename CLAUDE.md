@@ -508,7 +508,7 @@ Direct para-to-para without relay chain involvement:
 The pre-spec dialect that polkadot-js style clients (e.g. the Talisman extension) use. `legacyMethods` in `legacy/index.ts` is spread into the server's method map.
 
 - `block.ts` — `readBlock(ctx, hash?)` returns a `BlockReader` (`header`, `body`, `storage`, `call`, `runtimeVersion`) for the best block when `hash` is omitted. Forked blocks read from the chain and run calls in the executor; blocks older than the fork are read from `source.archive`, the same fallback as `archive_v1.ts`
-- `chain_getBlockHash` takes a height as a number or hex string, or a list of them (answered from one best-block snapshot)
+- `chain_getBlockHash` takes a height as a non-negative integer or a hex string with or without `0x` (a node reads `"10"` as 16), or a list of them (answered from one best-block snapshot); any other height is `-32602`
 - `chain_getHeader` and `chain_getBlock` return `null` for a block that neither the fork nor the remote node knows (`BlockHashNotFoundError` from the archive); other remote failures stay errors, and `state_*` methods report an unknown block as an error
 - Headers are JSON `{ parentHash, number: "0x…", stateRoot, extrinsicsRoot, digest: { logs } }`, each log the SCALE-encoded digest item, so re-encoding the JSON gives the block hash
 - `state_getRuntimeVersion` returns text `specName`/`implName` (forked blocks decode the executor's hex names; older blocks decode the remote `Core_version` by its Core API version, defaulting `transactionVersion` to 1 below Core v3 and `stateVersion` to 0 below Core v4) and adds `systemVersion`, matching a real node
