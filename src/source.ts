@@ -140,8 +140,16 @@ export const wsSource = (
     }
   };
 
+  let archiveStorage: Promise<boolean> | undefined;
+  const hasArchiveStorage = () =>
+    (archiveStorage ??= request<{ methods: string[] }>("rpc_methods", []).then(
+      ({ methods }) => methods.includes("archive_v1_storage")
+    ));
+
   const readValue = async (blockHash: HexString, key: HexString) => {
-    const value = await archive.storage(blockHash, "value", key, null);
+    const value = (await hasArchiveStorage())
+      ? await archive.storage(blockHash, "value", key, null)
+      : await request<HexString | null>("state_getStorage", [key, blockHash]);
     return value ? Binary.fromHex(value) : null;
   };
 

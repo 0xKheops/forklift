@@ -1,4 +1,4 @@
-import { blockHeader } from "@polkadot-api/substrate-bindings";
+import { Blake2256, blockHeader } from "@polkadot-api/substrate-bindings";
 import { RpcError } from "@polkadot-api/substrate-client";
 import { afterEach, describe, expect, test } from "bun:test";
 import pino from "pino";
@@ -26,24 +26,36 @@ const header = Binary.toHex(
   })
 );
 
+const legacyHeader = {
+  parentHash: `0x${"00".repeat(32)}`,
+  number: "0x1",
+  stateRoot: `0x${"00".repeat(32)}`,
+  extrinsicsRoot: `0x${"00".repeat(32)}`,
+  digest: { logs: [] },
+};
+
 type RemoteError = { code: number; message: string; data?: unknown };
 type Reply = { result: unknown } | { error: RemoteError };
 
+const archiveMethods = [
+  "archive_v1_header",
+  "archive_v1_body",
+  "archive_v1_storage",
+  "state_getKeysPaged",
+];
+
 const fakeRemote = (
   reply: (method: string, subscription: string, params: any[]) => Reply,
-  notify: (method: string, params: any[]) => unknown[] = () => []
+  notify: (method: string, params: any[]) => unknown[] = () => [],
+  methods = archiveMethods
 ) => {
   const results: Record<string, unknown> = {
-    rpc_methods: {
-      methods: [
-        "archive_v1_header",
-        "archive_v1_body",
-        "archive_v1_storage",
-        "state_getKeysPaged",
-      ],
-    },
+    rpc_methods: { methods },
     archive_v1_header: header,
     archive_v1_body: [],
+    chain_getHeader: legacyHeader,
+    chain_getBlock: { block: { header: legacyHeader, extrinsics: [] } },
+    chain_getBlockHash: Binary.toHex(Blake2256(Binary.fromHex(header))),
   };
   return Bun.serve({
     port: 0,
@@ -255,6 +267,35 @@ describe("wsSource.getStorageBatch", () => {
       await source.getStorageBatch(["0xaa03", "0xaa02", "0xaa01"])
     ).toEqual([new Uint8Array([3]), null, new Uint8Array([1])]);
   }, 2000);
+});
+
+describe("wsSource on a remote without archive methods", () => {
+  test("retries a rate limited value read", async () => {
+    let reads = 0;
+    const remote = fakeRemote(
+      (method, subscription) =>
+        method !== "state_getStorage"
+          ? { result: subscription }
+          : ++reads < 2
+            ? { error: { code: -32999, message: "RPC rate limit exceeded" } }
+            : { result: "0x01" },
+      (method) =>
+        method === "chain_subscribeFinalizedHeads" ? [legacyHeader] : [],
+      ["chain_getHeader", "chain_getBlock", "state_getStorage"]
+    );
+    const source = wsSource(`ws://localhost:${remote.port}`, {
+      atBlock: blockHash,
+      logger: pino({ level: "silent" }),
+    });
+
+    try {
+      expect(await source.getStorage("0xaa01")).toEqual(new Uint8Array([1]));
+      expect(reads).toBe(2);
+    } finally {
+      source.destroy();
+      remote.stop(true);
+    }
+  }, 3000);
 });
 
 describe("forkliftSource", () => {
