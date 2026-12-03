@@ -4,6 +4,13 @@ import {
   blockHeader,
   Bytes,
   compact,
+  Hex,
+  str,
+  Struct,
+  Tuple,
+  u32,
+  u8,
+  Vector,
 } from "@polkadot-api/substrate-bindings";
 import {
   BlockHashNotFoundError,
@@ -67,6 +74,7 @@ const createRemote = () => {
     if (!found) throw new BlockHashNotFoundError(hash);
     return found;
   };
+  const runtimeCalls: Record<string, () => HexString> = {};
   const archive: NonNullable<Source["archive"]> = {
     getHashByHeight: async (n) => (headers[n] ? [hashOf(headers[n]!)] : []),
     getHeader: async (hash) => header(hash),
@@ -77,6 +85,8 @@ const createRemote = () => {
       const { number } = header(hash);
       if (fnName === "Metadata_metadata")
         return Binary.toHex(Bytes().enc(Binary.fromText(`meta${number}`)));
+      const call = runtimeCalls[fnName];
+      if (call) return call();
       throw new Error(`${fnName} not mocked`);
     },
     storageSubscription: ((
@@ -98,7 +108,7 @@ const createRemote = () => {
       return () => {};
     }) as NonNullable<Source["archive"]>["storageSubscription"],
   };
-  return { genesis: hashOf(headers[0]!), tip: parent, archive };
+  return { genesis: hashOf(headers[0]!), tip: parent, archive, runtimeCalls };
 };
 
 const createWorld = () => {
@@ -471,6 +481,73 @@ describe("legacy state_* methods", () => {
       specName: "node-subtensor",
       implName: "node-subtensor",
       systemVersion: 1,
+    });
+  });
+
+  test("state_getRuntimeVersion decodes a remote Core_version by its Core API version", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const coreVersion = (core: number) =>
+      [
+        str.enc("node-subtensor"),
+        str.enc("0x-subtensor"),
+        u32.enc(1),
+        u32.enc(498),
+        u32.enc(1),
+        Vector(Tuple(Hex(8), u32)).enc([["0xdf6acb689907609b", core]]),
+      ].map(Binary.toHex);
+    const remoteRuntime = async (encoded: HexString) => {
+      world.remote.runtimeCalls.Core_version = () => encoded;
+      return rpc.request("state_getRuntimeVersion", [world.remote.tip]);
+    };
+    const common = {
+      specName: "node-subtensor",
+      implName: "0x-subtensor",
+      authoringVersion: 1,
+      specVersion: 498,
+      implVersion: 1,
+    };
+
+    expect(
+      await remoteRuntime(
+        Binary.toHex(
+          mergeUint8([
+            ...coreVersion(5).map(Binary.fromHex),
+            u32.enc(7),
+            u8.enc(1),
+          ])
+        )
+      )
+    ).toEqual({
+      ...common,
+      apis: [["0xdf6acb689907609b", 5]],
+      transactionVersion: 7,
+      stateVersion: 1,
+      systemVersion: 1,
+    });
+    expect(
+      await remoteRuntime(
+        Binary.toHex(
+          mergeUint8([...coreVersion(3).map(Binary.fromHex), u32.enc(7)])
+        )
+      )
+    ).toEqual({
+      ...common,
+      apis: [["0xdf6acb689907609b", 3]],
+      transactionVersion: 7,
+      stateVersion: 0,
+      systemVersion: 0,
+    });
+    expect(
+      await remoteRuntime(
+        Binary.toHex(mergeUint8(coreVersion(2).map(Binary.fromHex)))
+      )
+    ).toEqual({
+      ...common,
+      apis: [["0xdf6acb689907609b", 2]],
+      transactionVersion: 1,
+      stateVersion: 0,
+      systemVersion: 0,
     });
   });
 

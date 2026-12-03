@@ -77,19 +77,43 @@ const forkedBlockReader = (
         mockSignatureHost: getOptions().mockSignatureHost ? 1 : 0,
       })
     ).result,
-  runtimeVersion: async () => block.runtime,
+  runtimeVersion: async () => decodeRuntimeNames(block.runtime),
 });
 
-const coreVersion = Struct({
+const hexText = (value: string) => Binary.toText(Binary.fromHex(value));
+
+export const decodeRuntimeNames = (
+  runtime: RuntimeVersion
+): RuntimeVersion => ({
+  ...runtime,
+  specName: hexText(runtime.specName),
+  implName: hexText(runtime.implName),
+});
+
+const CORE_API_ID: HexString = "0xdf6acb689907609b";
+const coreVersionFields = {
   specName: str,
   implName: str,
   authoringVersion: u32,
   specVersion: u32,
   implVersion: u32,
   apis: Vector(Tuple(Hex(8), u32)),
+};
+const coreVersionV2 = Struct(coreVersionFields);
+const coreVersionV3 = Struct({ ...coreVersionFields, transactionVersion: u32 });
+const coreVersionV4 = Struct({
+  ...coreVersionFields,
   transactionVersion: u32,
   stateVersion: u8,
 });
+
+const decodeCoreVersion = (encoded: HexString): RuntimeVersion => {
+  const { apis } = coreVersionV2.dec(encoded);
+  const core = apis.find(([id]) => id === CORE_API_ID)?.[1] ?? 0;
+  const codec =
+    core >= 4 ? coreVersionV4 : core === 3 ? coreVersionV3 : coreVersionV2;
+  return { transactionVersion: 1, stateVersion: 0, ...codec.dec(encoded) };
+};
 
 const remoteBlockReader = (
   archive: NonNullable<Source["archive"]>,
@@ -114,7 +138,7 @@ const remoteBlockReader = (
     }),
   call: (fnName, params) => archive.call(hash, fnName, params),
   runtimeVersion: async () =>
-    coreVersion.dec(await archive.call(hash, "Core_version", "0x")),
+    decodeCoreVersion(await archive.call(hash, "Core_version", "0x")),
 });
 
 const digestItem = blockHeader.inner.digests.inner;
@@ -129,12 +153,7 @@ export const toJsonHeader = (header: BlockHeader) => ({
   },
 });
 
-const decodeHexText = (value: string) =>
-  value.startsWith("0x") ? Binary.toText(Binary.fromHex(value)) : value;
-
 export const toJsonRuntimeVersion = (runtime: RuntimeVersion) => ({
   ...runtime,
-  specName: decodeHexText(runtime.specName),
-  implName: decodeHexText(runtime.implName),
   systemVersion: runtime.stateVersion,
 });

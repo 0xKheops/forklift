@@ -9,7 +9,7 @@ import {
   startWith,
 } from "rxjs";
 import type { ServerContext } from "../rpc_utils";
-import { readBlock, toJsonRuntimeVersion } from "./block";
+import { decodeRuntimeNames, readBlock, toJsonRuntimeVersion } from "./block";
 import { legacyMethod, RpcError } from "./method";
 
 type StorageChangeSet = {
@@ -89,5 +89,5 @@ export const runtimeVersion$ = (_: [], { chain }: ServerContext) =>
   chain.best$.pipe(
     map((hash) => chain.getBlock(hash)!.runtime),
     distinctUntilChanged(),
-    map(toJsonRuntimeVersion)
+    map((runtime) => toJsonRuntimeVersion(decodeRuntimeNames(runtime)))
   );
