@@ -45,7 +45,11 @@ const archiveMethods = [
 ];
 
 const fakeRemote = (
-  reply: (method: string, subscription: string, params: any[]) => Reply,
+  reply: (
+    method: string,
+    subscription: string,
+    params: any[]
+  ) => Reply | Promise<Reply>,
   notify: (method: string, params: any[]) => unknown[] = () => [],
   methods = archiveMethods
 ) => {
@@ -62,7 +66,7 @@ const fakeRemote = (
     fetch: (request, server) =>
       server.upgrade(request) ? undefined : new Response(null, { status: 400 }),
     websocket: {
-      message(socket, message) {
+      async message(socket, message) {
         const { id, method, params } = JSON.parse(String(message));
         socket.send(
           JSON.stringify({
@@ -70,7 +74,7 @@ const fakeRemote = (
             id,
             ...(method in results
               ? { result: results[method] }
-              : reply(method, `${id}`, params)),
+              : await reply(method, `${id}`, params)),
           })
         );
         for (const result of notify(method, params))
@@ -414,6 +418,45 @@ describe("wsSource on a remote without archive methods", () => {
       remote.stop(true);
     }
   }, 3000);
+
+  test("reads at most 64 keys on their own at a time across batches", async () => {
+    let inFlight = 0;
+    let mostInFlight = 0;
+    const remote = fakeRemote(
+      async (method, subscription) => {
+        if (method === "state_queryStorageAt") return { error: methodNotFound };
+        if (method !== "state_getStorage") return { result: subscription };
+        mostInFlight = Math.max(mostInFlight, ++inFlight);
+        await Bun.sleep(5);
+        inFlight--;
+        return { result: "0x01" };
+      },
+      (method) =>
+        method === "chain_subscribeFinalizedHeads" ? [legacyHeader] : [],
+      ["chain_getHeader", "chain_getBlock", "state_getStorage"]
+    );
+    const source = wsSource(`ws://localhost:${remote.port}`, {
+      atBlock: blockHash,
+      logger: pino({ level: "silent" }),
+    });
+    const batch = (from: number) =>
+      source.getStorageBatch(
+        Array.from(
+          { length: 100 },
+          (_, i): HexString => `0xaa${(from + i).toString(16).padStart(4, "0")}`
+        )
+      );
+
+    try {
+      await batch(0);
+      const values = await Promise.all([batch(100), batch(200), batch(300)]);
+      expect(values.flat()).toHaveLength(300);
+      expect(mostInFlight).toBe(64);
+    } finally {
+      source.destroy();
+      remote.stop(true);
+    }
+  }, 5000);
 });
 
 describe("forkliftSource", () => {

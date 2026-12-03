@@ -14,7 +14,7 @@ import { firstValueFrom } from "rxjs";
 import type { Chain } from "./chain";
 import type { Forklift } from "./forklift";
 import { createLogger } from "./logger";
-import { chunk, mapConcurrently } from "./map-concurrently";
+import { chunk, limitConcurrency, mapConcurrently } from "./map-concurrently";
 
 export interface Source {
   block: Promise<{
@@ -161,6 +161,10 @@ export const wsSource = (
     return value ? Binary.fromHex(value) : null;
   };
 
+  const inBatchReadTurn = limitConcurrency(STORAGE_READ_CONCURRENCY);
+  const readValueInTurn = (blockHash: HexString, key: HexString) =>
+    inBatchReadTurn(() => readValue(blockHash, key));
+
   const readValuesInBulk = async (blockHash: HexString, keys: HexString[]) => {
     const changeSets = await mapConcurrently(
       chunk(keys, BULK_READ_SIZE),
@@ -175,12 +179,14 @@ export const wsSource = (
         )
       )
     );
-    return mapConcurrently(keys, STORAGE_READ_CONCURRENCY, async (key) => {
-      const answered = key.toLowerCase();
-      if (!values.has(answered)) return readValue(blockHash, key);
-      const value = values.get(answered);
-      return value ? Binary.fromHex(value) : null;
-    });
+    return Promise.all(
+      keys.map((key) => {
+        const answered = key.toLowerCase();
+        if (!values.has(answered)) return readValueInTurn(blockHash, key);
+        const value = values.get(answered);
+        return value ? Binary.fromHex(value) : null;
+      })
+    );
   };
   let readsInBulk = true;
 
@@ -250,9 +256,7 @@ export const wsSource = (
           readsInBulk = false;
         }
       }
-      return mapConcurrently(keys, STORAGE_READ_CONCURRENCY, (key) =>
-        readValue(blockHash, key)
-      );
+      return Promise.all(keys.map((key) => readValueInTurn(blockHash, key)));
     },
 
     async getStorageDescendants(
