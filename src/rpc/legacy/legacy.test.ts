@@ -181,6 +181,8 @@ const createWorld = () => {
     validateTx: async (_block: Block, tx: Uint8Array): Promise<TxValidity> =>
       tx[0] === 0xff
         ? { success: false, value: Enum("Invalid", Enum("BadProof")) }
+        : tx[0] === 0xfe
+        ? { success: false, value: Enum("Unknown", Enum("CannotLookup")) }
         : {
             success: true,
             value: { priority: 0n, longevity: 1n, provides: [], requires: [] },
@@ -531,6 +533,32 @@ describe("legacy state_* methods", () => {
       );
   });
 
+  test("state_* methods report runtime and remote failures as client errors", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(
+      (
+        await rpc.response("state_call", [
+          "Unknown_api",
+          "0x",
+          world.remote.tip,
+        ])
+      ).error
+    ).toEqual({ code: 4003, message: "Unknown_api not mocked" });
+    world.chain.getStorageBatch = async () => {
+      throw new Error("upstream socket reset");
+    };
+    for (const [method, params] of [
+      ["state_getStorage", [NUMBER_KEY]],
+      ["state_queryStorageAt", [[NUMBER_KEY]]],
+    ] as const)
+      expect((await rpc.response(method, [...params])).error).toEqual({
+        code: 4003,
+        message: "upstream socket reset",
+      });
+  });
+
   test("state_call runs the runtime call at the block", async () => {
     const world = createWorld();
     const rpc = connect(world.provider);
@@ -845,12 +873,18 @@ describe("legacy author_* methods", () => {
     for (const method of [
       "author_submitExtrinsic",
       "author_submitAndWatchExtrinsic",
-    ])
+    ]) {
       expect((await rpc.response(method, ["0xff00"])).error).toEqual({
         code: 1010,
         message: "Invalid Transaction",
-        data: "Invalid.BadProof",
+        data: "BadProof",
       });
+      expect((await rpc.response(method, ["0xfe00"])).error).toEqual({
+        code: 1011,
+        message: "Unknown Transaction Validity",
+        data: "CannotLookup",
+      });
+    }
     expect(world.submitted).toEqual([]);
   });
 

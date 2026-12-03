@@ -35,12 +35,12 @@ const acceptExtrinsic = async (
   const tx = Binary.fromHex(extrinsic);
   const best = chain.getBlock(await firstValueFrom(chain.best$))!;
   const validity = await txPool.validateTx(best, tx);
-  if (!validity.success)
-    throw new RpcError(
-      1010,
-      "Invalid Transaction",
-      enumPath(validity.value).join(".")
-    );
+  if (!validity.success) {
+    const [kind, ...reason] = enumPath(validity.value);
+    throw kind === "Unknown"
+      ? new RpcError(1011, "Unknown Transaction Validity", reason.join("."))
+      : new RpcError(1010, "Invalid Transaction", reason.join("."));
+  }
   return tx;
 };
 

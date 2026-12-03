@@ -12,6 +12,12 @@ import type { ServerContext } from "../rpc_utils";
 import { decodeRuntimeNames, readBlock, toJsonRuntimeVersion } from "./block";
 import { legacyMethod, RpcError } from "./method";
 
+const CLIENT_ERROR = 4003;
+
+const stateMethod = <P extends unknown[]>(
+  handler: (params: Partial<P>, ctx: ServerContext) => Promise<unknown>
+) => legacyMethod<P>(handler, CLIENT_ERROR);
+
 type StorageChangeSet = {
   block: HexString;
   changes: Array<[HexString, HexString | null]>;
@@ -44,31 +50,31 @@ const readChangeSet = async (
   };
 };
 
-export const state_getStorage = legacyMethod<[HexString, HexString | null]>(
+export const state_getStorage = stateMethod<[HexString, HexString | null]>(
   async ([key, hash], ctx) =>
     (await (await readBlock(ctx, hash)).storage([storageKey(key)]))[0]
 );
 
-export const state_queryStorageAt = legacyMethod<
+export const state_queryStorageAt = stateMethod<
   [HexString[], HexString | null]
 >(async ([requested, hash], ctx) => {
   const keys = storageKeys(requested ?? []);
   return keys.length ? [await readChangeSet(ctx, keys, hash)] : [];
 });
 
-export const state_call = legacyMethod<[string, HexString, HexString | null]>(
+export const state_call = stateMethod<[string, HexString, HexString | null]>(
   async ([fnName, data, hash], ctx) => {
     if (!fnName) throw new RpcError(-32602, "Missing runtime method");
     return (await readBlock(ctx, hash)).call(fnName, data ?? "0x");
   }
 );
 
-export const state_getRuntimeVersion = legacyMethod<[HexString | null]>(
+export const state_getRuntimeVersion = stateMethod<[HexString | null]>(
   async ([hash], ctx) =>
     toJsonRuntimeVersion(await (await readBlock(ctx, hash)).runtimeVersion())
 );
 
-export const state_getMetadata = legacyMethod<[HexString | null]>(
+export const state_getMetadata = stateMethod<[HexString | null]>(
   async ([hash], ctx) => {
     const opaque = await (
       await readBlock(ctx, hash)
