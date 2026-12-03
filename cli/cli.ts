@@ -31,6 +31,11 @@ program
     ) => {
       logger.level = opts.logLevel;
 
+      if (opts.config && opts.cache)
+        log.warn(
+          "--cache is ignored with --config: set `cache:` in the config file"
+        );
+
       const config = opts.config ? await loadConfig(opts.config) : null;
       if (config) {
         return runFromConfig(config);

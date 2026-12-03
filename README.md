@@ -234,6 +234,7 @@ cache: .forklift-cache
 ```
 
 - reads are stored in one file per block hash, `<dir>/<blockHash>.ndjson`, so pin `block`: an unpinned fork starts a new file each time the finalized block moves
+- `--cache` only applies to direct mode; with `--config`, set `cache:` in the config file (forklift warns and ignores `--cache`)
 - several chains can share one directory
 - the files only grow; delete the directory to start over
 - in CI, persist the directory between runs. With `actions/cache`, a saved key is never overwritten, so put the block and the run id in the key and restore with a `restore-keys` prefix that names the block; reads added by a run are then saved for the next one

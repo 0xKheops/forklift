@@ -517,7 +517,7 @@ forklift <url> [options]
 
 - Block option: numeric strings are parsed as block numbers, anything else treated as a hex hash
 - Starts a `createWsServer` on the given port and logs the listening address
-- `--cache` wraps the remote source with `cachedSource`; config files set it per chain with `cache: <dir>`
+- `--cache` wraps the remote source with `cachedSource`; config files set it per chain with `cache: <dir>`, and `--cache` given with `--config` is ignored with a warning
 - Registered as `bin.forklift` in `package.json`; install with `bun link`
 
 ## Dependencies
