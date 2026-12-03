@@ -36,8 +36,8 @@ interface Source {
 
 - `block` is a Promise (resolved asynchronously at init time) containing hash, header, and body
 - `getKeysPage` is optional; `wsSource` implements it with `state_getKeysPaged` and rejects with `KeysPageUnsupportedError` only when the remote answers "method not found" (JSON-RPC `-32601`); other errors reach the caller and paging stays on. `forkliftSource` implements it with the parent fork's `chain.getNextKey`, so a fork of a fork pages keys instead of loading whole prefixes
-- `wsSource.getStorageBatch` reads values in bulk with `state_queryStorageAt`, 200 keys per request, 16 requests at a time, keeping the order of `keys`. A remote that answers "method not found" gets one single-key `archive_v1_storage` request per key, 64 at a time, from then on: some archive nodes (Bittensor) never finish a storage request that asks for several keys
-- Requests `wsSource` sends itself (`state_getKeysPaged`, `state_queryStorageAt`, `state_getStorage`) retry on the rate limit errors `-32004` (Bittensor archive) and `-32999` (a node started with `--rpc-rate-limit`) after the `data.retry_after_ms` the remote asks for, or else after 0.5 s doubling up to 8 s, up to 10 times (about a minute), then fail
+- `wsSource.getStorageBatch` reads values in bulk with `state_queryStorageAt`, 200 keys per request, 16 requests at a time, keeping the order of `keys`. Answers are matched to keys in lowercase, so keys given in any hex case read the same. A remote that answers "method not found" gets one single-key request per key, 64 at a time, from then on (`archive_v1_storage`, or `state_getStorage` on a remote without archive methods): some archive nodes (Bittensor) never finish a storage request that asks for several keys
+- Requests `wsSource` sends itself (`state_getKeysPaged`, `state_queryStorageAt`, `state_getStorage`) retry on the rate limit errors `-32004` (Bittensor archive) and `-32999` (a node started with `--rpc-rate-limit`) after the `data.retry_after_ms` the remote asks for when it is a non-negative number, or else after 0.5 s doubling, never more than 8 s, up to 10 times (about a minute), then fail
 - A remote without the `archive_v1_*` methods (a pruned node) works through `@polkadot-api/ws-middleware`, which answers the archive calls with legacy ones (`chain_getBlockHash`, `chain_getHeader`, `chain_getBlock`, `state_call`). Single values skip it: `wsSource` checks `rpc_methods` once and reads them with `state_getStorage` itself, so rate limited reads are retried. Such a node discards state older than its pruning window, so the fork's block must stay inside it for the whole run
 - Returns `Uint8Array` not hex strings — binary-first
 - `destroy()` disconnects the underlying client
@@ -75,10 +75,11 @@ Wraps a `Source` so remote reads survive restarts. Built for CI, where a cold fo
 Wraps a `Source` so a fork of the latest block loads the storage earlier runs read in bulk at startup, instead of one remote read at a time. Built for CI on a live fork, where the block changes on every run and `cachedSource` can't help.
 
 - The file is an append-only NDJSON list of the reads forks made, keys only, not tied to a block: `{ type: "value", key }` and `{ type: "keysPage", prefix, startKey, count }`
-- On creation, once `block` resolves, it reads the list and fetches every listed value with one `getStorageBatch` and every listed key page with `getKeysPage`, 16 at a time, at the fork's block. Logs `prefetched the read list` with counts and time when done
+- On creation, once `block` resolves, it reads the list and fetches every listed value with `getStorageBatch`, 200 keys per call, and every listed key page with `getKeysPage`, 16 calls at a time, at the fork's block. Each call's keys are served as soon as that call answers, so a slow or failed call only holds its own keys. Logs `prefetched the read list` with counts and time when done
 - A read of a listed value or page waits for its prefetch, then is served from memory; a read that isn't listed goes to the inner source right away and is appended to the list once, so the next run prefetches it
-- A failed prefetch (values or pages) logs a warning; the reads it would have served go to the inner source
+- A failed prefetch call logs a warning; the reads it would have served go to the inner source
 - `getStorageDescendants` passes through unrecorded; `getKeysPage` is exposed only when the inner source has it
+- One fork writes a list at a time. Two forks sharing a file may append the same read twice; replay drops the duplicate
 - The list keeps keys that no longer exist or only mattered at one block (the read of such a key is cheap: it comes back `null` in the bulk read); delete the file to start over
 - Uses `node:fs` and is kept out of `src/index.ts`, like `cachedSource`
 
