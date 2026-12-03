@@ -76,6 +76,25 @@ describe("createSourceKeys", () => {
     expect(requests).toEqual([prefix, prefix]);
   });
 
+  test("lists every key of a prefix with the pages a walk loaded", async () => {
+    const { requests, sourceKeys } = countingSource();
+    await sourceKeys.nextKey(prefix, prefix);
+
+    expect(await sourceKeys.keysUnder(prefix, keys.length)).toEqual(keys);
+    expect(requests).toEqual([
+      prefix,
+      keys[KEYS_PAGE_SIZE - 1]!,
+      keys[KEYS_PAGE_SIZE * 2 - 1]!,
+    ]);
+  });
+
+  test("stops listing a prefix once it passes the key limit", async () => {
+    const { requests, sourceKeys } = countingSource();
+
+    expect(await sourceKeys.keysUnder(prefix, KEYS_PAGE_SIZE)).toBeNull();
+    expect(requests).toEqual([prefix]);
+  });
+
   test("walks a large prefix in linear time", async () => {
     const largeKeys = Array.from(
       { length: 400_000 },

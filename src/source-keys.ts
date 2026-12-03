@@ -11,6 +11,7 @@ interface KeysPage {
 
 export interface SourceKeys {
   nextKey(prefix: HexString, after: HexString): Promise<HexString | null>;
+  keysUnder(prefix: HexString, maxKeys: number): Promise<HexString[] | null>;
 }
 
 const firstIndexAfter = (sortedKeys: HexString[], key: HexString) => {
@@ -60,11 +61,25 @@ export const createSourceKeys = (
     return pagesByPrefix.get(prefix)?.find((page) => covers(page, key));
   };
 
+  const pageAfter = async (prefix: HexString, after: HexString) =>
+    findPage(prefix, after) ?? (await fetchPage(prefix, after));
+
   return {
     async nextKey(prefix, after) {
-      const page = findPage(prefix, after) ?? (await fetchPage(prefix, after));
+      const page = await pageAfter(prefix, after);
       lastUsedPages.set(prefix, page);
       return page.keys[firstIndexAfter(page.keys, after)] ?? null;
+    },
+
+    async keysUnder(prefix, maxKeys) {
+      const keys: HexString[] = [];
+      for (let after = prefix; ;) {
+        const page = await pageAfter(prefix, after);
+        keys.push(...page.keys.slice(firstIndexAfter(page.keys, after)));
+        if (page.reachesEnd) return keys;
+        if (keys.length >= maxKeys) return null;
+        after = page.keys.at(-1)!;
+      }
     },
   };
 };
