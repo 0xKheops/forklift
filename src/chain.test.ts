@@ -86,11 +86,33 @@ const emptyBlockExecutor = (): Executor => {
   };
 };
 
-const forkOf = async (executor = idleExecutor) => {
-  const source = memorySource();
+const forkOf = async (executor = idleExecutor, source = memorySource()) => {
   const chain = createChain(source, executor, pino({ level: "silent" }));
   const hash = await firstValueFrom(chain.finalized$);
   return { chain, hash };
+};
+
+const holdSourceReads = (source: Source) => {
+  const started = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const hold =
+    <A extends unknown[], R>(read: (...args: A) => Promise<R>) =>
+    async (...args: A) => {
+      started.resolve();
+      const result = await read(...args);
+      await released.promise;
+      return result;
+    };
+  source.getStorage = hold(source.getStorage);
+  source.getStorageBatch = hold(source.getStorageBatch);
+  source.getStorageDescendants = hold(source.getStorageDescendants);
+  return { started: started.promise, release: released.resolve };
+};
+
+const forkWithHeldReads = async () => {
+  const source = memorySource();
+  const { chain, hash } = await forkOf(idleExecutor, source);
+  return { chain, hash, ...holdSourceReads(source) };
 };
 
 const buildingFork = async () => {
@@ -109,6 +131,41 @@ const buildingFork = async () => {
     ).hash;
   return { chain, hash, childOf };
 };
+
+describe("chain.getStorage", () => {
+  const key = mapKeys[0]!;
+  const written = new Uint8Array([9]);
+  const reads = {
+    single: async (chain: Chain, hash: HexString) =>
+      (await chain.getStorage(hash, key)).value,
+    batch: async (chain: Chain, hash: HexString) =>
+      (await chain.getStorageBatch(hash, [key]))[0]!.value,
+  };
+
+  for (const [name, read] of Object.entries(reads)) {
+    test(`keeps a delete made while a ${name} source read is pending`, async () => {
+      const { chain, hash, started, release } = await forkWithHeldReads();
+      const pending = read(chain, hash);
+      await started;
+      chain.setStorage(hash, { [key]: null });
+      release();
+
+      expect(await pending).toBeNull();
+      expect(await read(chain, hash)).toBeNull();
+    });
+
+    test(`keeps a value set while a ${name} source read is pending`, async () => {
+      const { chain, hash, started, release } = await forkWithHeldReads();
+      const pending = read(chain, hash);
+      await started;
+      chain.setStorage(hash, { [key]: written });
+      release();
+
+      expect(await pending).toEqual(written);
+      expect(await read(chain, hash)).toEqual(written);
+    });
+  }
+});
 
 describe("chain.getStorageDescendants", () => {
   test("keeps the changes set on the initial block", async () => {

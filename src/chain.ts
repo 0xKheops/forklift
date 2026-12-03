@@ -197,6 +197,9 @@ export const createChain = (
     }
   };
 
+  const isLoaded = (root: StorageNode, binKey: Uint8Array) =>
+    getNode(root, binKey, binKey.length * 2)?.value !== undefined;
+
   const getStorage = async (
     hash: HexString,
     key: HexString
@@ -218,12 +221,13 @@ export const createChain = (
     storageStats.misses++;
 
     const sourceResult = await source.getStorage(key);
-    initialBlock.storageRoot = insertValue(
-      initialBlock.storageRoot,
-      binKey,
-      binKey.length * 2,
-      sourceResult
-    );
+    if (!isLoaded(initialBlock.storageRoot, binKey))
+      initialBlock.storageRoot = insertValue(
+        initialBlock.storageRoot,
+        binKey,
+        binKey.length * 2,
+        sourceResult
+      );
     return getNode(initialBlock.storageRoot, binKey, binKey.length * 2)!;
   };
 
@@ -265,12 +269,13 @@ export const createChain = (
 
     loadedResults.forEach((res, i) => {
       const { idx, binKey } = pending[i]!;
-      initialBlock.storageRoot = insertValue(
-        initialBlock.storageRoot,
-        binKey,
-        binKey.length * 2,
-        res
-      );
+      if (!isLoaded(initialBlock.storageRoot, binKey))
+        initialBlock.storageRoot = insertValue(
+          initialBlock.storageRoot,
+          binKey,
+          binKey.length * 2,
+          res
+        );
       result[idx] = getNode(
         initialBlock.storageRoot,
         binKey,
@@ -299,12 +304,9 @@ export const createChain = (
 
     storageStats.misses++;
     const sourceDescendants = await source.getStorageDescendants(prefix);
-    const isLoaded = (binKey: Uint8Array) =>
-      getNode(initialBlock.storageRoot, binKey, binKey.length * 2)?.value !==
-      undefined;
     for (const key in sourceDescendants) {
       const binKey = Binary.fromHex(key);
-      if (isLoaded(binKey)) continue;
+      if (isLoaded(initialBlock.storageRoot, binKey)) continue;
       initialBlock.storageRoot = insertValue(
         initialBlock.storageRoot,
         binKey,
