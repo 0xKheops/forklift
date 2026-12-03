@@ -34,6 +34,7 @@ const memorySource = (keysPage: "supported" | "unsupported" | "absent") => {
   const keysUnder = (prefix: HexString) =>
     sortedKeys.filter((key) => key.startsWith(prefix));
   const calls = { keysPage: 0, descendants: 0, valueRequests: 0 };
+  const readKeys: HexString[] = [];
 
   const source: Source = {
     block: Promise.resolve({
@@ -49,10 +50,12 @@ const memorySource = (keysPage: "supported" | "unsupported" | "absent") => {
     }),
     getStorage: async (key) => {
       calls.valueRequests++;
+      readKeys.push(key);
       return storage.get(key) ?? null;
     },
     getStorageBatch: async (keys) => {
       calls.valueRequests++;
+      readKeys.push(...keys);
       return keys.map((key) => storage.get(key) ?? null);
     },
     getStorageDescendants: async (prefix) => {
@@ -64,7 +67,7 @@ const memorySource = (keysPage: "supported" | "unsupported" | "absent") => {
     getChainSpecData: () => new Promise(() => {}),
     destroy: () => {},
   };
-  if (keysPage === "absent") return { source, calls };
+  if (keysPage === "absent") return { source, calls, readKeys };
 
   source.getKeysPage = async (prefix, startKey, count) => {
     calls.keysPage++;
@@ -74,7 +77,7 @@ const memorySource = (keysPage: "supported" | "unsupported" | "absent") => {
       .filter((key) => key > startKey)
       .slice(0, count);
   };
-  return { source, calls };
+  return { source, calls, readKeys };
 };
 
 const idleExecutor: Executor = {
@@ -131,11 +134,12 @@ const forkOf = async (
   keysPage: "supported" | "unsupported" | "absent",
   executor = idleExecutor
 ) => {
-  const { source, calls } = memorySource(keysPage);
+  const { source, calls, readKeys } = memorySource(keysPage);
   const chain = createChain(source, executor, pino({ level: "silent" }));
   const hash = await firstValueFrom(chain.finalized$);
   calls.valueRequests = 0;
-  return { chain, calls, hash, source };
+  readKeys.length = 0;
+  return { chain, calls, readKeys, hash, source };
 };
 
 const holdSourceReads = (source: Source) => {
@@ -155,10 +159,14 @@ const holdSourceReads = (source: Source) => {
   return { started: started.promise, release: released.resolve };
 };
 
-const forkWithHeldReads = async () => {
-  const { chain, hash, source } = await forkOf("absent");
-  return { chain, hash, ...holdSourceReads(source) };
+const forkWithHeldReads = async (
+  keysPage: "supported" | "unsupported" | "absent" = "absent"
+) => {
+  const { chain, hash, source, readKeys } = await forkOf(keysPage);
+  return { chain, hash, readKeys, ...holdSourceReads(source) };
 };
+
+const letBackgroundWorkRun = () => Bun.sleep(0);
 
 const buildingFork = async (
   keysPage: "supported" | "unsupported" | "absent" = "absent"
@@ -251,6 +259,272 @@ describe("chain.getStorage", () => {
       written,
     ]);
   });
+
+  test("reads a key once while its source read is pending", async () => {
+    const { chain, hash, readKeys, started, release } =
+      await forkWithHeldReads();
+    const other = mapKeys[1]!;
+    const pending = Promise.all([
+      reads.single(chain, hash),
+      reads.batch(chain, hash),
+      chain.getStorageBatch(hash, [other, key]),
+      reads.single(chain, hash),
+    ]);
+    await started;
+    release();
+
+    const [single, batch, [otherNode, keyNode], again] = await pending;
+    expect([single, batch, keyNode!.value, again]).toEqual(
+      Array(4).fill(Binary.fromText(key))
+    );
+    expect(otherNode!.value).toEqual(Binary.fromText(other));
+    expect(readKeys.toSorted()).toEqual([key, other]);
+  });
+
+  test("keeps a value set while a shared source read is pending", async () => {
+    const { chain, hash, started, release } = await forkWithHeldReads();
+    const pending = Promise.all([
+      reads.single(chain, hash),
+      reads.batch(chain, hash),
+    ]);
+    await started;
+    chain.setStorage(hash, { [key]: written });
+    release();
+
+    expect(await pending).toEqual([written, written]);
+  });
+});
+
+describe("chain.getStorage of storage item entries", () => {
+  const absentSmallKey: HexString = `${smallPrefix}09`;
+  const sourceValue = (key: HexString) => Binary.fromText(key);
+  const written = new Uint8Array([9]);
+
+  test("loads a small item whole on the first read into it", async () => {
+    const { chain, calls, readKeys, hash } = await forkOf("supported");
+
+    const values = [(await chain.getStorage(hash, smallKeys[0]!)).value];
+    await letBackgroundWorkRun();
+    for (const key of [absentSmallKey, ...smallKeys.slice(1)])
+      values.push((await chain.getStorage(hash, key)).value);
+
+    expect(values).toEqual([
+      sourceValue(smallKeys[0]!),
+      null,
+      ...smallKeys.slice(1).map(sourceValue),
+    ]);
+    expect(calls.keysPage).toBe(1);
+    expect(readKeys).toEqual([
+      smallKeys[0]!,
+      smallPrefix,
+      ...smallKeys.slice(1),
+    ]);
+  });
+
+  test("knows every key of an empty item after the first read into it", async () => {
+    const { chain, calls, readKeys, hash } = await forkOf("supported");
+    const emptyPrefix: HexString = `0x${"dd".repeat(32)}`;
+
+    expect((await chain.getStorage(hash, `${emptyPrefix}01`)).value).toBeNull();
+    await letBackgroundWorkRun();
+    expect((await chain.getStorage(hash, `${emptyPrefix}02`)).value).toBeNull();
+    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 2 });
+    expect(readKeys).toEqual([`${emptyPrefix}01`, emptyPrefix]);
+  });
+
+  test("loads small items whole from a batch read", async () => {
+    const { chain, calls, readKeys, hash } = await forkOf("supported");
+
+    const nodes = await chain.getStorageBatch(hash, [
+      smallKeys[1]!,
+      absentSmallKey,
+      mapKeys[0]!,
+    ]);
+    await letBackgroundWorkRun();
+    const values = [];
+    for (const key of smallKeys)
+      values.push((await chain.getStorage(hash, key)).value);
+
+    expect(nodes.map((node) => node.value)).toEqual([
+      sourceValue(smallKeys[1]!),
+      null,
+      sourceValue(mapKeys[0]!),
+    ]);
+    expect(values).toEqual(smallKeys.map(sourceValue));
+    expect(calls.keysPage).toBe(2);
+    expect(readKeys.toSorted()).toEqual([
+      mapKeys[0]!,
+      smallPrefix,
+      ...smallKeys,
+      absentSmallKey,
+    ]);
+  });
+
+  test("reads single keys of an item larger than one key page", async () => {
+    const { chain, calls, readKeys, hash } = await forkOf("supported");
+
+    for (const key of mapKeys.slice(0, 2))
+      expect((await chain.getStorage(hash, key)).value).toEqual(
+        sourceValue(key)
+      );
+    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 2 });
+    expect(readKeys).toEqual(mapKeys.slice(0, 2));
+  });
+
+  test("reads a storage value on its own", async () => {
+    const { chain, calls, readKeys, hash } = await forkOf("supported");
+
+    expect((await chain.getStorage(hash, smallPrefix)).value).toEqual(
+      sourceValue(smallPrefix)
+    );
+    expect(calls).toEqual({ keysPage: 0, descendants: 0, valueRequests: 1 });
+    expect(readKeys).toEqual([smallPrefix]);
+  });
+
+  test.each(["unsupported", "absent"] as const)(
+    "reads single keys when the source can't list keys (key listing %s)",
+    async (keysPage) => {
+      const { chain, calls, readKeys, hash } = await forkOf(keysPage);
+
+      for (const key of smallKeys.slice(0, 2))
+        expect((await chain.getStorage(hash, key)).value).toEqual(
+          sourceValue(key)
+        );
+      expect(calls).toEqual({
+        keysPage: keysPage === "unsupported" ? 1 : 0,
+        descendants: 0,
+        valueRequests: 2,
+      });
+      expect(readKeys).toEqual(smallKeys.slice(0, 2));
+    }
+  );
+
+  test("keeps block changes when a read loads the item whole", async () => {
+    const { chain, hash } = await forkOf("supported");
+    chain.setStorage(hash, { [smallKeys[1]!]: null, [smallKeys[2]!]: written });
+
+    await chain.getStorage(hash, smallKeys[0]!);
+
+    expect((await chain.getStorage(hash, smallKeys[1]!)).value).toBeNull();
+    expect((await chain.getStorage(hash, smallKeys[2]!)).value).toEqual(
+      written
+    );
+  });
+
+  test("keeps changes made while the item load is pending", async () => {
+    const { chain, hash, started, release } =
+      await forkWithHeldReads("supported");
+    const pending = chain.getStorage(hash, smallKeys[0]!);
+    await started;
+    chain.setStorage(hash, { [smallKeys[0]!]: null, [smallKeys[1]!]: written });
+    release();
+
+    expect((await pending).value).toBeNull();
+    expect((await chain.getStorage(hash, smallKeys[1]!)).value).toEqual(
+      written
+    );
+  });
+
+  test("reads the item key once when an item load overlaps its pending read", async () => {
+    const { chain, hash, readKeys, started, release } =
+      await forkWithHeldReads("supported");
+    const itemKey = chain.getStorage(hash, smallPrefix);
+    await started;
+    const entry = chain.getStorage(hash, smallKeys[0]!);
+    await letBackgroundWorkRun();
+    release();
+
+    expect((await itemKey).value).toEqual(sourceValue(smallPrefix));
+    expect((await entry).value).toEqual(sourceValue(smallKeys[0]!));
+    expect(readKeys.toSorted()).toEqual([smallPrefix, ...smallKeys]);
+  });
+
+  const forkWith = async (changeSource: (source: Source) => void) => {
+    const { source } = memorySource("supported");
+    changeSource(source);
+    const chain = createChain(source, idleExecutor, pino({ level: "silent" }));
+    return { chain, hash: await firstValueFrom(chain.finalized$) };
+  };
+  const stalled = () => new Promise<never>(() => {});
+
+  test("answers a point read while the item key listing stalls", async () => {
+    const { chain, hash } = await forkWith((source) => {
+      source.getKeysPage = stalled;
+    });
+
+    expect((await chain.getStorage(hash, smallKeys[0]!)).value).toEqual(
+      sourceValue(smallKeys[0]!)
+    );
+  }, 1000);
+
+  test("answers a point read while the item load stalls on another key", async () => {
+    const { chain, hash } = await forkWith((source) => {
+      const { getStorage } = source;
+      source.getStorage = (key) =>
+        key === smallKeys[1] ? stalled() : getStorage(key);
+    });
+
+    expect((await chain.getStorage(hash, smallKeys[0]!)).value).toEqual(
+      sourceValue(smallKeys[0]!)
+    );
+  }, 1000);
+
+  const failReadsOf = (
+    source: Source,
+    key: HexString,
+    failure: () => Promise<never>
+  ) => {
+    const { getStorage, getStorageBatch } = source;
+    source.getStorage = (read) => (read === key ? failure() : getStorage(read));
+    source.getStorageBatch = (reads) =>
+      reads.includes(key) ? failure() : getStorageBatch(reads);
+  };
+
+  test("answers another key of an item while the item load stalls on one value", async () => {
+    const { chain, hash } = await forkWith((source) =>
+      failReadsOf(source, smallKeys[1]!, stalled)
+    );
+
+    await chain.getStorage(hash, smallKeys[0]!);
+    await letBackgroundWorkRun();
+
+    expect((await chain.getStorage(hash, smallKeys[2]!)).value).toEqual(
+      sourceValue(smallKeys[2]!)
+    );
+  }, 1000);
+
+  test("answers another key of an item when the item load fails on one value", async () => {
+    const failure = Promise.withResolvers<never>();
+    failure.promise.catch(() => {});
+    const { chain, hash } = await forkWith((source) =>
+      failReadsOf(source, smallKeys[1]!, () => failure.promise)
+    );
+
+    await chain.getStorage(hash, smallKeys[0]!);
+    await letBackgroundWorkRun();
+    const other = chain.getStorage(hash, smallKeys[2]!);
+    await letBackgroundWorkRun();
+    failure.reject(new Error("source read failed"));
+
+    expect((await other).value).toEqual(sourceValue(smallKeys[2]!));
+  }, 1000);
+
+  test("fails a point read as soon as its own source read fails", async () => {
+    const { chain, hash } = await forkWith((source) => {
+      source.getKeysPage = stalled;
+      const { getStorage } = source;
+      source.getStorage = async (key) => {
+        if (key === smallKeys[0]) throw new Error("source read failed");
+        return getStorage(key);
+      };
+    });
+
+    const failure = await chain.getStorage(hash, smallKeys[0]!).then(
+      () => null,
+      (error: Error) => error.message
+    );
+    expect(failure).toBe("source read failed");
+  }, 1000);
 });
 
 describe("chain.getStorageDescendants", () => {
@@ -279,6 +553,26 @@ describe("chain.getStorageDescendants", () => {
     expect((await chain.getStorage(hash, mapKeys[1]!)).value).toEqual(
       new Uint8Array([9])
     );
+  });
+
+  test("lists a prefix that fits one key page without the descendants request", async () => {
+    const { chain, calls, readKeys, hash } = await forkOf("supported");
+
+    const descendants = await chain.getStorageDescendants(hash, smallPrefix);
+
+    expect(Object.keys(descendants)).toEqual([smallPrefix, ...smallKeys]);
+    expect(calls.keysPage).toBe(1);
+    expect(calls.descendants).toBe(0);
+    expect(readKeys.toSorted()).toEqual([smallPrefix, ...smallKeys]);
+  });
+
+  test("lists a prefix larger than one key page with the descendants request", async () => {
+    const { chain, calls, hash } = await forkOf("supported");
+
+    const descendants = await chain.getStorageDescendants(hash, mapPrefix);
+
+    expect(Object.keys(descendants)).toEqual(mapKeys);
+    expect(calls).toEqual({ keysPage: 1, descendants: 1, valueRequests: 0 });
   });
 });
 
@@ -388,7 +682,11 @@ describe("chain.getNextKey", () => {
         };
       source.getStorageDescendants = hold(source.getStorageDescendants);
       if (source.getKeysPage) source.getKeysPage = hold(source.getKeysPage);
-      const chain = createChain(source, idleExecutor, pino({ level: "silent" }));
+      const chain = createChain(
+        source,
+        idleExecutor,
+        pino({ level: "silent" })
+      );
       const hash = await firstValueFrom(chain.finalized$);
       const [deletedSourceKey, liveSourceKey] = mapKeys as [
         HexString,
@@ -503,8 +801,8 @@ describe("chain.getNextKey", () => {
     }
   );
 
-  test("reads a prefix that fits one key page in one value request", async () => {
-    const { chain, calls, hash } = await forkOf("supported");
+  test("reads each value of a prefix that fits one key page once", async () => {
+    const { chain, calls, readKeys, hash } = await forkOf("supported");
 
     expect(await walk(chain, hash, smallPrefix)).toEqual(smallKeys);
     for (const key of smallKeys)
@@ -512,7 +810,9 @@ describe("chain.getNextKey", () => {
         Binary.fromText(key)
       );
     expect(await chain.getNextKey(hash, smallPrefix, "0x")).toBe(smallPrefix);
-    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 1 });
+    expect(calls.keysPage).toBe(1);
+    expect(calls.descendants).toBe(0);
+    expect(readKeys.toSorted()).toEqual([smallPrefix, ...smallKeys]);
   });
 
   test("keeps block changes when it reads a whole prefix", async () => {

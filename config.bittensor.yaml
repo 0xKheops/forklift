@@ -1,0 +1,27 @@
+# Bittensor example
+# Fork Bittensor mainnet at a pinned block and keep remote reads on disk
+endpoint: wss://archive.chain.opentensor.ai:443 # the public entrypoint rejects archive methods
+block: 9_639_300 # pin the block: the cache is only valid for one block
+port: 3000
+cache: .forklift-cache # one file per block hash, reused across restarts
+
+options:
+  buildBlockMode: { timer: 100 }
+  finalizeMode: { timer: 2000 }
+
+storage:
+  # Fund Alice so test transactions can pay fees
+  - pallet: System
+    entry: Account
+    key:
+      - "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+    value:
+      nonce: 0
+      consumers: 0
+      providers: 1
+      sufficients: 0
+      data:
+        free: 1000_000_000_000n
+        reserved: 0n
+        frozen: 0n
+        flags: 170141183460469231731687303715884105728n

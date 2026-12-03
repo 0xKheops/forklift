@@ -25,6 +25,7 @@ import {
 } from "rxjs";
 import { createWsServer } from "../server/node";
 import { forklift, forkliftSource, fromWorker, wsSource } from "../src";
+import { cachedSource } from "../src/cached-source";
 import type {
   ParsedChainConfig,
   ParsedConfig,
@@ -113,11 +114,14 @@ const startChain = async (config: ParsedChainConfig, key?: string) => {
     }`
   );
 
+  const remote = wsSource(config.endpoint, {
+    atBlock: config.block,
+    logger: logWithKey,
+  });
   const f = forklift(
-    wsSource(config.endpoint, {
-      atBlock: config.block,
-      logger: logWithKey,
-    }),
+    config.cache
+      ? cachedSource(remote, { dir: config.cache, logger: logWithKey })
+      : remote,
     {
       buildBlockMode:
         config.options?.buildBlockMode &&

@@ -46,6 +46,24 @@ interface Source {
 
 - `createRemoteSource(url, { atBlock? })` — connects to a polkadot-sdk node via WebSocket; `atBlock` can be a block number or hex hash
 - `createGenesisSource()` — creates chain from scratch with provided storage (TODO)
+- `cachedSource(source, { dir, logger? })` — wraps any source and keeps its reads on disk (see below)
+
+### Cached Source (`src/cached-source.ts`)
+
+Wraps a `Source` so remote reads survive restarts. Built for CI, where a cold fork of a big chain pays one remote round trip per storage read.
+
+- One append-only NDJSON file per resolved block hash: `<dir>/<blockHash>.ndjson`. The cache only makes sense for a fixed block, so callers pin `atBlock`; an unpinned fork starts a new file whenever finalized moves
+- Each line is one `CacheRecord`, values hex encoded:
+  - `{ type: "value", key, value | null }` — from `getStorage` and each key of `getStorageBatch`
+  - `{ type: "descendants", prefix, entries }` — from `getStorageDescendants`
+  - `{ type: "keysPage", prefix, startKey, count, keys }` — from `getKeysPage`
+- The file is read once, line by line, on the first read (after `block` resolves); later lines win. Lines that fail to parse, or parse to something other than a record with the fields of its type, are skipped, so a crash mid-write only loses that record. Each record is written as a newline, its JSON and a newline, so it starts on its own line even after another writer's torn append; replay skips the blank lines this leaves
+- Hits are served from memory without touching the inner source; `getStorageBatch` only asks the source for the missing keys
+- Each record is written with one synchronous append, so concurrent reads can't interleave lines and a record is on disk once its read resolves
+- A cache that can't be read or opened for append (read-only volume, missing permissions, `dir` is a file) logs a warning and is used as far as it works: a readable file is still replayed, an unwritable one is not written. A failed append (disk full, file size limit) logs one warning and stops writing to that file; reads keep working from memory and the inner source. `destroy()` stops writes before it closes the file, so a read that resolves later writes nothing, and it can be called more than once
+- `getKeysPage` is exposed only when the inner source has it; its errors (`KeysPageUnsupportedError`) pass through uncached
+- `block`, `getChainSpecData` and `archive` go to the inner source: a warm start still makes four requests: the method list (`rpc_methods`), the block hash by height, the header and the body
+- Uses `node:fs`, so it runs under Bun and Node (the published CLI runs on Node). For that reason `src/index.ts` doesn't export it: the package entry is also the `browser` entry. The CLI imports it from `src/cached-source.ts`, and `src/index.test.ts` fails if the entry pulls in a Node built-in
 
 ### Storage (`src/storage.ts`)
 
@@ -140,8 +158,11 @@ interface Chain {
 - Newer blocks check both their own trie AND initialBlock's trie (for newly loaded data)
 - `setStorage` directly modifies a block's storageRoot (for staging changes); `null` values trigger soft-deletes
 - Loading descendants from the source never overwrites values already in `initialBlock.storageRoot`, so `setStorage` changes on the initial block survive
+- `getStorageDescendants` on a prefix that isn't exhaustive first fetches the first key page of the prefix, as a walk does. When that page holds the whole prefix, the values load through the shared pending reads and the source's `getStorageDescendants` isn't called. Prefixes of `KEYS_PAGE_SIZE` keys or more, failed listings and sources without `getKeysPage` fall back to `getStorageDescendants`
+- `getStorage` and `getStorageBatch` share pending source reads: a key whose read is in flight is not requested again, every caller waits for the same read. Each key is read with its own `source.getStorage`, at most 64 at a time per call, and settles on its own, so a stalled or failed read of one key doesn't hold up the other keys of the same call. The value is stored when the read resolves, unless the key was written meanwhile, so the write wins. Overlapping runtime calls often miss the same uncached key a millisecond apart
+- A point read (`getStorage` or `getStorageBatch`) first answers keys under an exhaustive item prefix locally (absent keys included). For the other keys it asks the source right away and, in parallel, for each key longer than a storage item prefix (32 bytes: pallet and item hashes), fetches the first key page of that item prefix, through the same page cache as walks, so once per item. The read returns as soon as its own source read resolves, or earlier when the item load covers every key; a failed own read fails it without waiting for the item load. When the page holds the whole item (fewer than `KEYS_PAGE_SIZE` keys, empty items included), the chain loads every value of the item at once and marks it exhaustive, as for the first page of a walk, so later reads into the item, absent keys included, are local. For larger items, failed listings and sources without `getKeysPage`, the read's own request answers; this path never calls `getStorageDescendants`, which hangs on the Bittensor archive node for maps above about 10 entries
 - `getNextKey` walks keys lazily: when the prefix is exhaustive in the block's (or initial block's) trie it answers from the trie; otherwise it merges the next source key (skipping keys soft-deleted in the block, but only up to the block's own next key) with the next key that has a value in the block's trie. A `key` that sorts before `prefix` starts the walk at `prefix` itself
-- Source keys come from `getKeysPage`, cached per prefix in pages of `KEYS_PAGE_SIZE` (`src/source-keys.ts`), so walking a page costs one request. When the first page of a walk holds the whole prefix (it starts at or before the prefix and has fewer than `KEYS_PAGE_SIZE` keys), the chain reads the values of those keys and of the prefix itself in one `getStorageBatch`, stores them in the initial block's trie without overwriting loaded keys, and marks the prefix exhaustive, so the rest of the walk and the value reads are local. Sources without it, or whose remote rejects it (`KeysPageUnsupportedError`, logged once), load the whole prefix with `getStorageDescendants` instead
+- Source keys come from `getKeysPage`, cached per prefix in pages of `KEYS_PAGE_SIZE` (`src/source-keys.ts`), so walking a page costs one request. When the first page of a walk holds the whole prefix (it starts at or before the prefix and has fewer than `KEYS_PAGE_SIZE` keys, possibly none), the chain reads the values of those keys and of the prefix itself through the shared pending reads (keys already loaded or in flight aren't requested again), stores them in the initial block's trie without overwriting loaded keys, and marks the prefix exhaustive once every value is in, so the rest of the walk and the value reads are local. Sources without it, or whose remote rejects it (`KeysPageUnsupportedError`, logged once), load the whole prefix with `getStorageDescendants` instead
 - `Chain.newBlock` takes a `type` and a `CreateBlockParams` (parent, transactions, xcm, storage, disableOnIdle, unsafeBlockHeight); `storage` overrides are applied to the parent trie before block execution so the runtime sees them
 - `changeFinalized` validates the block is a descendant of current finalized, updates best if needed
 - `changeBest` validates the block is a descendant of finalized
@@ -492,9 +513,11 @@ forklift <url> [options]
 | --------------------- | --------------------------------- | ---------------- |
 | `-b, --block <block>` | Block number or hash to fork from | latest finalized |
 | `-p, --port <port>`   | Port to listen on                 | `3000`           |
+| `--cache <dir>`       | Keep remote reads in `<dir>`      | no cache         |
 
 - Block option: numeric strings are parsed as block numbers, anything else treated as a hex hash
 - Starts a `createWsServer` on the given port and logs the listening address
+- `--cache` wraps the remote source with `cachedSource`; config files set it per chain with `cache: <dir>`, and `--cache` given with `--config` is ignored with a warning
 - Registered as `bin.forklift` in `package.json`; install with `bun link`
 
 ## Dependencies
@@ -514,6 +537,7 @@ forklift <url> [options]
 - [x] `Source` interface defined
 - [x] `createRemoteSource` implemented using archive API
 - [ ] Genesis source
+- [x] `cachedSource` — on-disk cache of source reads per block hash (CLI `--cache`, config `cache`)
 - [x] `Storage` trie implementation
 - [x] `Chain` data structures and observables
 - [x] `Chain.changeBest`, `changeFinalized`, `setStorage`
