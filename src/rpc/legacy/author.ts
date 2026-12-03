@@ -7,7 +7,6 @@ import {
   map,
   merge,
   mergeMap,
-  of,
   share,
   startWith,
   switchMap,
@@ -91,10 +90,7 @@ export const extrinsicUpdates$ = async (
     filter(() => includedIn.size === 0),
     map(() => "invalid" as const)
   );
-  const ready$ = defer(() => {
-    txPool.addTx(tx);
-    return of("ready" as const);
-  });
+  const ready$ = defer(() => txPool.addTx(tx).then(() => "ready" as const));
 
   return merge(inBlock$, settled$, invalid$, ready$).pipe(
     takeWhile(

@@ -1,6 +1,5 @@
 import { Binary, Enum, type HexString, type ResultPayload } from "polkadot-api";
 import {
-  combineLatest,
   firstValueFrom,
   from,
   map,
@@ -92,13 +91,12 @@ export const createTxPool = (
 
   const getAliveBlocks = async () => {
     const chain = await chainP;
-    const [finalized, blocks] = await firstValueFrom(
-      combineLatest([chain.finalized$, chain.blocks$])
-    );
+    const finalized = await firstValueFrom(chain.finalized$);
 
     const heads: Block[] = [];
     const include = (hash: HexString) => {
-      const block = blocks[hash]!;
+      const block = chain.getBlock(hash);
+      if (!block) return;
       heads.push(block);
       block.children.forEach(include);
     };

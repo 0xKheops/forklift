@@ -991,6 +991,41 @@ describe("legacy author_* methods", () => {
     expect(await rpc.request("author_unwatchExtrinsic", [sub])).toBe(false);
   });
 
+  test("extrinsics are pooled while a block is being built but not yet published", async () => {
+    const world = createWorld({ withTxPool: true });
+    const rpc = connect(world.provider);
+    await answerValidations(world, (tx) => validTx([Binary.fromHex(tx)]));
+    world.forkBase.children.push(`0x${"bb".repeat(32)}`);
+
+    expect(await rpc.request("author_submitExtrinsic", ["0x0407"])).toBe(
+      Binary.toHex(Blake2256(Binary.fromHex("0x0407")))
+    );
+    const sub = await rpc.request("author_submitAndWatchExtrinsic", ["0x0408"]);
+    await settle(() => rpc.notifications(sub).length === 1);
+
+    expect(rpc.notifications(sub).map(({ result }) => result)).toEqual([
+      "ready",
+    ]);
+    expect(
+      (await world.txPool.getTxsForBlock(world.forkBase)).map(Binary.toHex)
+    ).toEqual(["0x0407", "0x0408"]);
+    world.txPool.destroy();
+  });
+
+  test("author_submitAndWatchExtrinsic closes without updates when the pool refuses the extrinsic", async () => {
+    const world = createWorld();
+    world.txPool.addTx = async () => {
+      throw new Error("pool unavailable");
+    };
+    const rpc = connect(world.provider);
+
+    const sub = await rpc.request("author_submitAndWatchExtrinsic", [transfer]);
+    await Bun.sleep(5);
+
+    expect(rpc.notifications(sub)).toEqual([]);
+    expect(await rpc.request("author_unwatchExtrinsic", [sub])).toBe(false);
+  });
+
   test("author_submitAndWatchExtrinsic ends with invalid once the pool drops a transaction no block includes", async () => {
     const world = createWorld({ withTxPool: true });
     const rpc = connect(world.provider);
