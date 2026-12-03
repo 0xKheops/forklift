@@ -305,6 +305,22 @@ describe("legacy chain_* methods", () => {
     ).toBeNull();
   });
 
+  test("chain_getBlockHash accepts hex heights and lists of heights", async () => {
+    const world = createWorld();
+    const child = world.addBlock(world.forkBase.hash);
+    world.setBest(child);
+    const rpc = connect(world.provider);
+
+    expect(await rpc.request("chain_getBlockHash", ["0x64"])).toBe(
+      world.forkBase.hash
+    );
+    expect(
+      await rpc.request("chain_getBlockHash", [
+        [FORK_HEIGHT - 1, "0x65", FORK_HEIGHT + 5],
+      ])
+    ).toEqual([world.remote.tip, child, null]);
+  });
+
   test("chain_getHeader returns a JSON header that re-encodes to the block hash", async () => {
     const world = createWorld();
     const rpc = connect(world.provider);

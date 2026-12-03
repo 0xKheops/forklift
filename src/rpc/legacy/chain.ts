@@ -5,20 +5,27 @@ import type { ServerContext } from "../rpc_utils";
 import { nullIfUnknownBlock, readBlock, toJsonHeader } from "./block";
 import { legacyMethod } from "./method";
 
-export const chain_getBlockHash = legacyMethod<[number | null]>(
-  async ([height], { chain, source }) => {
-    const [best, blocks] = await firstValueFrom(
-      combineLatest([chain.best$, chain.blocks$])
-    );
-    if (height == null) return best;
+type BlockNumber = number | HexString;
 
+export const chain_getBlockHash = legacyMethod<
+  [BlockNumber | BlockNumber[] | null]
+>(async ([height], { chain, source }) => {
+  const [best, blocks] = await firstValueFrom(
+    combineLatest([chain.best$, chain.blocks$])
+  );
+  if (height == null) return best;
+
+  const hashAt = async (height: number) => {
     let block = blocks[best];
     while (block && block.header.number > height) block = blocks[block.parent];
     if (block) return block.header.number === height ? block.hash : null;
 
     return (await source.archive?.getHashByHeight(height))?.[0] ?? null;
-  }
-);
+  };
+  return Array.isArray(height)
+    ? Promise.all(height.map((item) => hashAt(Number(item))))
+    : hashAt(Number(height));
+});
 
 export const chain_getHeader = legacyMethod<[HexString | null]>(
   async ([hash], ctx) => {
