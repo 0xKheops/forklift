@@ -129,6 +129,21 @@ describe("cachedSource", () => {
     expect(requests).toEqual([]);
   });
 
+  test("keeps a record appended after another writer left a torn line", async () => {
+    const first = cachedSource(fakeSource("0x01").source, { dir, logger });
+    await first.getStorage("0xaa01");
+    const [file] = await readdir(dir);
+    await appendFile(join(dir, file!), '{"type":"value","key":"0xaa0');
+    await first.getStorage("0xaa02");
+    first.destroy();
+
+    const { source, requests } = fakeSource("0x01");
+    const second = cachedSource(source, { dir, logger });
+    expect(hex(await second.getStorage("0xaa01"))).toBe("0x01");
+    expect(hex(await second.getStorage("0xaa02"))).toBe("0x02");
+    expect(requests).toEqual([]);
+  });
+
   test("keeps every result when many reads land at once", async () => {
     const keys = Object.keys(storage) as HexString[];
     const first = cachedSource(fakeSource("0x01").source, { dir, logger });

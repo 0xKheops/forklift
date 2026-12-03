@@ -1,5 +1,5 @@
 import { appendFileSync, closeSync, createReadStream, openSync } from "node:fs";
-import { mkdir, open } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Logger } from "pino";
@@ -46,27 +46,13 @@ const addRecord = (contents: CacheContents, record: CacheRecord) => {
   }
 };
 
-const NEWLINE = 0x0a;
-
-const readFileState = async (path: string) => {
-  const file = await open(path, "r").catch(() => null);
-  if (!file) return { exists: false, endsMidLine: false };
-  try {
-    const { size } = await file.stat();
-    if (size === 0) return { exists: true, endsMidLine: false };
-    const { buffer } = await file.read(Buffer.alloc(1), 0, 1, size - 1);
-    return { exists: true, endsMidLine: buffer[0] !== NEWLINE };
-  } finally {
-    await file.close();
-  }
-};
-
 const readRecords = async function* (path: string) {
   const lines = createInterface({
     input: createReadStream(path),
     crlfDelay: Infinity,
   });
   for await (const line of lines) {
+    if (!line) continue;
     try {
       yield JSON.parse(line) as CacheRecord;
     } catch {}
@@ -80,24 +66,19 @@ const openCacheFile = async (path: string) => {
     keysPages: new Map(),
   };
 
-  const { exists, endsMidLine } = await readFileState(path);
-  let loaded = 0;
-  if (exists) {
-    for await (const record of readRecords(path)) {
-      addRecord(contents, record);
-      loaded++;
-    }
-  }
-
   const file = openSync(path, "a");
-  if (endsMidLine) appendFileSync(file, "\n");
+  let loaded = 0;
+  for await (const record of readRecords(path)) {
+    addRecord(contents, record);
+    loaded++;
+  }
 
   return {
     contents,
     loaded,
     append(record: CacheRecord) {
       addRecord(contents, record);
-      appendFileSync(file, JSON.stringify(record) + "\n");
+      appendFileSync(file, `\n${JSON.stringify(record)}\n`);
     },
     close: () => closeSync(file),
   };
