@@ -81,6 +81,15 @@ export class KeysPageUnsupportedError extends Error {
 }
 
 const STORAGE_READ_CONCURRENCY = 64;
+const BULK_READ_SIZE = 200;
+const BULK_READ_CONCURRENCY = 16;
+
+type StorageChangeSet = { changes: [HexString, HexString | null][] };
+
+const chunk = <T>(items: T[], size: number) =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>
+    items.slice(i * size, (i + 1) * size)
+  );
 
 const mapConcurrently = async <T, R>(
   items: T[],
@@ -152,6 +161,23 @@ export const wsSource = (
     return value ? Binary.fromHex(value) : null;
   };
 
+  const readValuesInBulk = async (blockHash: HexString, keys: HexString[]) => {
+    const changeSets = await mapConcurrently(
+      chunk(keys, BULK_READ_SIZE),
+      BULK_READ_CONCURRENCY,
+      (keys) =>
+        request<StorageChangeSet[]>("state_queryStorageAt", [keys, blockHash])
+    );
+    const values = new Map(
+      changeSets.flatMap((changeSet) => changeSet[0]?.changes ?? [])
+    );
+    return keys.map((key) => {
+      const value = values.get(key);
+      return value ? Binary.fromHex(value) : null;
+    });
+  };
+  let readsInBulk = true;
+
   const block = new Promise<{
     blockHash: HexString;
     header: BlockHeader;
@@ -209,6 +235,15 @@ export const wsSource = (
 
     async getStorageBatch(keys: HexString[]): Promise<(Uint8Array | null)[]> {
       const { blockHash } = await block;
+      if (readsInBulk) {
+        try {
+          return await readValuesInBulk(blockHash, keys);
+        } catch (error) {
+          if (!isRpcError(error, METHOD_NOT_FOUND)) throw error;
+          log.info("the remote can't read values in bulk, reading each key");
+          readsInBulk = false;
+        }
+      }
       return mapConcurrently(keys, STORAGE_READ_CONCURRENCY, (key) =>
         readValue(blockHash, key)
       );

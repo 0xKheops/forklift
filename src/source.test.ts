@@ -181,6 +181,48 @@ describe("wsSource.getStorageBatch", () => {
   const cleanups: Array<() => void> = [];
   afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
 
+  test("reads values in bulk, 200 keys per request, in the order asked", async () => {
+    const keys = Array.from(
+      { length: 450 },
+      (_, i): HexString => `0xaa${i.toString(16).padStart(4, "0")}`
+    );
+    const requests: string[] = [];
+    const remote = fakeRemote((method, _, params) => {
+      requests.push(`${method} ${params[0]?.length}`);
+      if (method !== "state_queryStorageAt") return { error: methodNotFound };
+      const [requested, at] = params as [HexString[], HexString];
+      return {
+        result: [
+          {
+            block: at,
+            changes: requested
+              .toReversed()
+              .map((key) => [key, key.endsWith("1") ? null : key]),
+          },
+        ],
+      };
+    });
+    const source = wsSource(`ws://localhost:${remote.port}`, {
+      atBlock: blockHash,
+      logger: pino({ level: "silent" }),
+    });
+    cleanups.push(() => {
+      source.destroy();
+      remote.stop(true);
+    });
+
+    const values = await source.getStorageBatch(keys.toReversed());
+
+    expect(values.map((value) => value && Binary.toHex(value))).toEqual(
+      keys.toReversed().map((key) => (key.endsWith("1") ? null : key))
+    );
+    expect(requests.toSorted()).toEqual([
+      "state_queryStorageAt 200",
+      "state_queryStorageAt 200",
+      "state_queryStorageAt 50",
+    ]);
+  });
+
   test("reads each key on its own when the remote answers single keys only", async () => {
     const remote = remoteAnsweringSingleKeyStorage({
       "0xaa01": "0x01",
