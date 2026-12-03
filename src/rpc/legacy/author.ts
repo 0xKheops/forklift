@@ -6,7 +6,7 @@ import {
   firstValueFrom,
   map,
   merge,
-  mergeMap,
+  mergeAll,
   share,
   startWith,
   switchMap,
@@ -73,7 +73,7 @@ export const extrinsicUpdates$ = async (
     map((inBlock) => ({ inBlock }))
   );
   const settled$ = finalizedAndPruned$(chain).pipe(
-    mergeMap(({ finalized, pruned }) => [
+    map(({ finalized, pruned }) => [
       ...pruned
         .filter((hash) => includedIn.delete(hash))
         .map((retracted) => ({ retracted })),
@@ -92,7 +92,7 @@ export const extrinsicUpdates$ = async (
   );
   const ready$ = defer(() => txPool.addTx(tx).then(() => "ready" as const));
 
-  return merge(inBlock$, settled$, invalid$, ready$).pipe(
+  return merge(inBlock$, settled$.pipe(mergeAll()), invalid$, ready$).pipe(
     takeWhile(
       (update) =>
         update !== "invalid" &&

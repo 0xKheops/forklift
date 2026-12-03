@@ -1008,6 +1008,33 @@ describe("legacy author_* methods", () => {
     expect(await rpc.request("author_unwatchExtrinsic", [sub])).toBe(false);
   });
 
+  test("author_submitAndWatchExtrinsic retracts every pruned inclusion before reporting invalid", async () => {
+    const world = createWorld({ withTxPool: true });
+    const rpc = connect(world.provider);
+    await answerValidations(world, (_tx, at) =>
+      at === world.forkBase.hash ? validTx([]) : staleTx
+    );
+    const sub = await rpc.request("author_submitAndWatchExtrinsic", ["0x0407"]);
+
+    const body = [Binary.fromHex("0x0407")];
+    const losingA = world.addBlock(world.forkBase.hash, { body });
+    const losingB = world.addBlock(world.forkBase.hash, { body });
+    const winning = world.addBlock(world.forkBase.hash);
+    await world.txPool.getTxsForBlock(world.chain.getBlock(winning)!);
+    world.finalize(winning);
+    await settle(() => rpc.notifications(sub).length === 6);
+
+    expect(rpc.notifications(sub).map(({ result }) => result)).toEqual([
+      "ready",
+      { inBlock: losingA },
+      { inBlock: losingB },
+      { retracted: losingA },
+      { retracted: losingB },
+      "invalid",
+    ]);
+    world.txPool.destroy();
+  });
+
   test("extrinsics are pooled while a block is being built but not yet published", async () => {
     const world = createWorld({ withTxPool: true });
     const rpc = connect(world.provider);
