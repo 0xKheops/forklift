@@ -258,20 +258,20 @@ block: 9_639_300
 cache: .forklift-cache
 ```
 
-Measured at block 9639300. "Stake listing" lists the stakes of one coldkey (`StakeInfoRuntimeApi_get_stake_info_for_coldkey`); "First block" is one `dev_newBlock`. Each cold run starts a fresh forklift with no cache; warm runs restart forklift on a cache directory that one cold run of both filled.
+Measured at block 9639300. "Stake listing" times one call that lists the stakes of one coldkey (`StakeInfoRuntimeApi_get_stake_info_for_coldkey`). The probe makes a point call (`get_stake_info_for_hotkey_coldkey_netuid`) on the same fork first; the remote requests count both calls, and the whole probe takes 440 s cold and 3.4 s warm. "First block" is one `dev_newBlock`. Each cold run starts a fresh forklift with no cache; warm runs restart forklift on a cache directory that one cold run of both probes filled.
 
 | Run                 | Remote requests | Time    |
 | ------------------- | --------------- | ------- |
-| Stake listing, cold | 1,501           | 446 s   |
-| Stake listing, warm | 4               | 3.4 s   |
-| First block, cold   | 6,282           | 5.9 min |
-| First block, warm   | 4               | 4.7 s   |
+| Stake listing, cold | 1,501           | 431 s   |
+| Stake listing, warm | 4               | 0.46 s  |
+| First block, cold   | 6,297           | 5.7 min |
+| First block, warm   | 4               | 4.6 s   |
 
-A cold run spends most of its time waiting on one remote read at a time. The first read into a storage item with fewer than 1,000 keys loads the whole item, 64 values at a time, so most of the first block's reads overlap. Reads into larger maps still go one by one: about 800 of them in the first block, and 1,331 reads into a single map in the stake listing.
+A cold run spends most of its time waiting on one remote read at a time. The first read into a storage item with fewer than 1,000 keys returns with its own read, about 0.3 s, while the whole item loads in the background, 64 values at a time, so most of the first block's reads overlap. Reads into larger maps still go one by one: about 800 of them in the first block, and 1,331 reads into a single map in the stake listing.
 
-Listing the entries of a storage item with fewer than 1,000 keys also goes through key pages. Listings of items with 1,000 keys or more still use the archive descendants request, which can stall on the Bittensor archive node.
+Listing the entries of a storage item with fewer than 1,000 keys also goes through key pages: listing `SubtensorModule.Tempo` (133 keys) on a cold fork takes 1.2 s. Listings of items with 1,000 keys or more still use the archive descendants request, which can stall on the Bittensor archive node.
 
-The warm requests are the block lookup (hash, header, body) and the method list. After both cold runs the cache file held 7,768 records in 11.8 MB.
+The warm requests are the method list (`rpc_methods`) and the block lookup (hash by height, header, body). After one cold run of both probes the cache file held 7,781 records in 11.8 MB.
 
 ## Storage Overrides
 
