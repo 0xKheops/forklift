@@ -348,17 +348,16 @@ export const createChain = (
           )
         : {};
 
-    const blockNode = getNode(
-      block.storageRoot,
-      binPrefix,
-      binPrefix.length * 2
-    );
-    if (blockNode?.exhaustive) {
+    const getBlockNode = () =>
+      getNode(block.storageRoot, binPrefix, binPrefix.length * 2);
+    const cachedNode = getBlockNode();
+    if (cachedNode?.exhaustive) {
       storageStats.hits++;
-      return getNodeDescendants(blockNode);
+      return getNodeDescendants(cachedNode);
     }
 
     const rootNode = await loadDescendantsFromSource(prefix);
+    const blockNode = getBlockNode();
 
     // There's a temptation to propagate this exhaustive to the blockNode
     // but then it could mess up storage diffs.

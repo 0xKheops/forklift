@@ -168,6 +168,17 @@ describe("chain.getStorage", () => {
 });
 
 describe("chain.getStorageDescendants", () => {
+  test("returns the changes made while the source load is pending", async () => {
+    const { chain, hash, started, release } = await forkWithHeldReads();
+    chain.setStorage(hash, { [mapKeys[0]!]: new Uint8Array([9]) });
+    const pending = chain.getStorageDescendants(hash, mapPrefix);
+    await started;
+    chain.setStorage(hash, { [mapKeys[0]!]: null });
+    release();
+
+    expect(Object.keys(await pending)).toEqual(mapKeys.slice(1));
+  });
+
   test("keeps the changes set on the initial block", async () => {
     const { chain, hash } = await forkOf();
     chain.setStorage(hash, {
