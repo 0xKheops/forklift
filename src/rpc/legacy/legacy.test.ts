@@ -767,6 +767,23 @@ describe("system_accountNextIndex", () => {
     expect(await rpc.request("system_accountNextIndex", [address])).toBe(9);
     world.txPool.destroy();
   });
+
+  test("ignores a pooled transaction that waits on a tag nothing provides", async () => {
+    const world = createWorld({ withTxPool: true });
+    const rpc = connect(world.provider);
+    const account = new Uint8Array(32).fill(42);
+    world.runtimeCalls.AccountNonceApi_account_nonce = () => u32Hex(7);
+    await answerValidations(world, () =>
+      validTx([mergeUint8([account, u32.enc(7)])], [Binary.fromHex("0xcafe")])
+    );
+
+    await rpc.request("author_submitExtrinsic", ["0x0407"]);
+
+    expect(
+      await rpc.request("system_accountNextIndex", [AccountId().dec(account)])
+    ).toBe(7);
+    world.txPool.destroy();
+  });
 });
 
 describe("legacy subscriptions", () => {

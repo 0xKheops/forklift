@@ -196,6 +196,23 @@ export const createTxPool = (
       })
   );
 
+  const getReadyTxs = async (block: Block) => {
+    const blockTxPool = blocksTxPool[block.hash];
+    if (!blockTxPool) return [];
+
+    const awaitedTxs = await Promise.all(
+      blockTxPool.entries().map(async ([tx, validateP]) => {
+        try {
+          return { tx, validation: await validateP };
+        } catch {
+          return { tx, validation: null };
+        }
+      })
+    );
+
+    return sortValidatedTxs(awaitedTxs.filter((v) => v.validation != null));
+  };
+
   return {
     async addTx(tx) {
       const blocks = await getAliveBlocks();
@@ -210,36 +227,14 @@ export const createTxPool = (
       txAdded$.next();
     },
     validateTx,
-    getProvidedTags: async (block) => {
-      const validations = await Promise.allSettled(
-        blocksTxPool[block.hash]?.values() ?? []
-      );
-      return new Set(
-        validations.flatMap((validation) =>
-          validation.status === "fulfilled"
-            ? [...validation.value.provides]
-            : []
-        )
-      );
-    },
-    getTxsForBlock: async (block) => {
-      const blockTxPool = blocksTxPool[block.hash];
-      if (!blockTxPool) return [];
-
-      const awaitedTxs = await Promise.all(
-        blockTxPool.entries().map(async ([tx, validateP]) => {
-          try {
-            return { tx, validation: await validateP };
-          } catch {
-            return { tx, validation: null };
-          }
-        })
-      );
-
-      const validTxs = awaitedTxs.filter((v) => v.validation != null);
-
-      return sortValidatedTxs(validTxs);
-    },
+    getProvidedTags: async (block) =>
+      new Set(
+        (await getReadyTxs(block)).flatMap(({ validation }) => [
+          ...validation.provides,
+        ])
+      ),
+    getTxsForBlock: async (block) =>
+      (await getReadyTxs(block)).map(({ tx }) => tx),
     destroy() {
       subscription.unsubscribe();
       for (const hash in blocksTxPool) {
@@ -315,5 +310,5 @@ const sortValidatedTxs = (
     Number(b.validation.priority - a.validation.priority)
   );
   // console.log("sorted transactions", sorted);
-  return sorted.map((v) => v.tx);
+  return sorted;
 };
