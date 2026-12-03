@@ -148,11 +148,10 @@ export const wsSource = (
     }
   };
 
-  let archiveStorage: Promise<boolean> | undefined;
-  const hasArchiveStorage = () =>
-    (archiveStorage ??= request<{ methods: string[] }>("rpc_methods", []).then(
-      ({ methods }) => methods.includes("archive_v1_storage")
-    ));
+  const hasArchiveStorage = async () =>
+    (await request<{ methods: string[] }>("rpc_methods", [])).methods.includes(
+      "archive_v1_storage"
+    );
 
   const readValue = async (blockHash: HexString, key: HexString) => {
     const value = (await hasArchiveStorage())

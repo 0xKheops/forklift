@@ -419,6 +419,33 @@ describe("wsSource on a remote without archive methods", () => {
     }
   }, 3000);
 
+  test("reads values with the methods of the endpoint it fails over to", async () => {
+    const pruned = fakeRemote(
+      (method, subscription) =>
+        method === "state_getStorage"
+          ? { result: "0x01" }
+          : { result: subscription },
+      (method) =>
+        method === "chain_subscribeFinalizedHeads" ? [legacyHeader] : [],
+      ["chain_getHeader", "chain_getBlock", "state_getStorage"]
+    );
+    const archive = remoteAnsweringSingleKeyStorage({ "0xaa01": "0x02" });
+    const source = wsSource(
+      [`ws://localhost:${pruned.port}`, `ws://localhost:${archive.port}`],
+      { atBlock: blockHash, logger: pino({ level: "silent" }) }
+    );
+
+    try {
+      expect(await source.getStorage("0xaa01")).toEqual(new Uint8Array([1]));
+      pruned.stop(true);
+      await Bun.sleep(1500);
+      expect(await source.getStorage("0xaa01")).toEqual(new Uint8Array([2]));
+    } finally {
+      source.destroy();
+      archive.stop(true);
+    }
+  }, 5000);
+
   test("reads at most 64 keys on their own at a time across batches", async () => {
     let inFlight = 0;
     let mostInFlight = 0;
