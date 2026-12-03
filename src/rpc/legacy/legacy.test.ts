@@ -984,6 +984,21 @@ describe("legacy author_* methods", () => {
     expect(world.submitted).toEqual([]);
   });
 
+  test("extrinsics that are not whole hex bytes are rejected as invalid params", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    for (const method of [
+      "author_submitExtrinsic",
+      "author_submitAndWatchExtrinsic",
+    ])
+      for (const extrinsic of ["0x04z7", "0x407", "0x", "0407", 42, undefined])
+        expect((await rpc.response(method, [extrinsic])).error?.code).toBe(
+          -32602
+        );
+    expect(world.submitted).toEqual([]);
+  });
+
   test("author_submitAndWatchExtrinsic reports ready, inBlock, retracted and finalized", async () => {
     const world = createWorld();
     const rpc = connect(world.provider);
