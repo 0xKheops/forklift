@@ -1,3 +1,8 @@
+export const chunk = <T>(items: T[], size: number) =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>
+    items.slice(i * size, (i + 1) * size)
+  );
+
 export const mapConcurrently = async <T, R>(
   items: T[],
   concurrency: number,

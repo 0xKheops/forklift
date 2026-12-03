@@ -14,7 +14,7 @@ import { firstValueFrom } from "rxjs";
 import type { Chain } from "./chain";
 import type { Forklift } from "./forklift";
 import { createLogger } from "./logger";
-import { mapConcurrently } from "./map-concurrently";
+import { chunk, mapConcurrently } from "./map-concurrently";
 
 export interface Source {
   block: Promise<{
@@ -90,11 +90,6 @@ const BULK_READ_SIZE = 200;
 const BULK_READ_CONCURRENCY = 16;
 
 type StorageChangeSet = { changes: [HexString, HexString | null][] };
-
-const chunk = <T>(items: T[], size: number) =>
-  Array.from({ length: Math.ceil(items.length / size) }, (_, i) =>
-    items.slice(i * size, (i + 1) * size)
-  );
 
 export const wsSource = (
   url: string | string[],

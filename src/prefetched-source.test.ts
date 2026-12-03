@@ -183,6 +183,34 @@ describe("prefetchedSource", () => {
     expect(await listLines(file)).toHaveLength(3);
   });
 
+  test("serves the keys of every answered request while another request fails or stalls", async () => {
+    const listed = Array.from(
+      { length: 450 },
+      (_, i): HexString => `0xdd${i.toString(16).padStart(4, "0")}`
+    );
+    await writeFile(
+      file,
+      listed.map((key) => JSON.stringify({ type: "value", key })).join("\n")
+    );
+    const { source, requests } = fakeSource();
+    const { getStorageBatch } = source;
+    source.getStorageBatch = (keys) =>
+      keys.includes(listed[200]!)
+        ? new Promise(() => {})
+        : keys.includes(listed[400]!)
+          ? Promise.reject(new Error("remote gone"))
+          : getStorageBatch(keys);
+    const prefetched = prefetchedSource(source, { file, logger });
+
+    expect(await prefetched.getStorage(listed[0]!)).toBeNull();
+    expect(await prefetched.getStorage(listed[199]!)).toBeNull();
+    expect(await prefetched.getStorage(listed[449]!)).toBeNull();
+    expect(requests.filter((request) => request.startsWith("value"))).toEqual([
+      `value ${listed[449]}`,
+    ]);
+    prefetched.destroy();
+  }, 1000);
+
   test("skips list lines that aren't reads", async () => {
     await writeFile(
       file,

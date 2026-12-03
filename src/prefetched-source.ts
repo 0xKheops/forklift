@@ -1,7 +1,7 @@
 import type { Logger } from "pino";
 import type { HexString } from "polkadot-api";
 import { createLogger } from "./logger";
-import { mapConcurrently } from "./map-concurrently";
+import { chunk, mapConcurrently } from "./map-concurrently";
 import { isHex, openRecordFile } from "./record-file";
 import type { Source } from "./source";
 
@@ -12,11 +12,12 @@ type ReadRecord =
 type KeysPageRecord = Extract<ReadRecord, { type: "keysPage" }>;
 
 interface Prefetched {
-  values: Promise<Map<HexString, Uint8Array | null>>;
-  keysPages: Promise<Map<string, HexString[]>>;
+  values: Map<HexString, Promise<Uint8Array | null | undefined>>;
+  keysPages: Map<string, Promise<HexString[] | undefined>>;
 }
 
-const KEYS_PAGE_CONCURRENCY = 16;
+const VALUES_PER_REQUEST = 200;
+const PREFETCH_CONCURRENCY = 16;
 
 const isReadRecord = (record: unknown): record is ReadRecord => {
   if (typeof record !== "object" || record === null) return false;
@@ -62,26 +63,53 @@ export const prefetchedSource = (
       : [];
     const started = performance.now();
 
-    const values = source.getStorageBatch(keys).then(
-      (values) => new Map(keys.map((key, i) => [key, values[i]!])),
-      (error) => {
-        log.warn({ error }, "could not prefetch the listed values");
-        return new Map<HexString, Uint8Array | null>();
-      }
+    const valueChunks = chunk(keys, VALUES_PER_REQUEST).map((keys) => ({
+      keys,
+      read: Promise.withResolvers<(Uint8Array | null)[] | undefined>(),
+    }));
+    const pageReads = pages.map((page) => ({
+      page,
+      read: Promise.withResolvers<HexString[] | undefined>(),
+    }));
+
+    const valuesDone = mapConcurrently(
+      valueChunks,
+      PREFETCH_CONCURRENCY,
+      ({ keys, read }) =>
+        source.getStorageBatch(keys).then(read.resolve, (error) => {
+          log.warn({ error, keys: keys.length }, "could not prefetch values");
+          read.resolve(undefined);
+        })
     );
-    const keysPages = mapConcurrently(pages, KEYS_PAGE_CONCURRENCY, (page) =>
-      getKeysPage!
-        .call(source, page.prefix, page.startKey, page.count)
-        .then((keys) => [keysPageId(page), keys] as const)
-    ).then(
-      (pages) => new Map(pages),
-      (error) => {
-        log.warn({ error }, "could not prefetch the listed key pages");
-        return new Map<string, HexString[]>();
-      }
+    const pagesDone = mapConcurrently(
+      pageReads,
+      PREFETCH_CONCURRENCY,
+      ({ page, read }) =>
+        getKeysPage!
+          .call(source, page.prefix, page.startKey, page.count)
+          .then(read.resolve, (error) => {
+            log.warn(
+              { error, prefix: page.prefix },
+              "could not prefetch a key page"
+            );
+            read.resolve(undefined);
+          })
     );
 
-    Promise.all([values, keysPages]).then(([values, keysPages]) =>
+    const values = new Map(
+      valueChunks.flatMap(({ keys, read }) =>
+        keys.map(
+          (key, i) => [key, read.promise.then((values) => values?.[i])] as const
+        )
+      )
+    );
+    const keysPages = new Map(
+      pageReads.map(
+        ({ page, read }) => [keysPageId(page), read.promise] as const
+      )
+    );
+
+    Promise.all([valuesDone, pagesDone]).then(() =>
       log.info(
         {
           values: values.size,
@@ -124,7 +152,7 @@ export const prefetchedSource = (
 
   const prefetchedValue = async (key: HexString) => {
     const { listed, prefetched } = await readList;
-    return listed.has(key) ? (await prefetched.values).get(key) : undefined;
+    return listed.has(key) ? prefetched.values.get(key) : undefined;
   };
 
   return {
@@ -160,7 +188,7 @@ export const prefetchedSource = (
         const id = keysPageId({ prefix, startKey, count });
         const { listed, prefetched, record } = await readList;
         const cached = listed.has(id)
-          ? (await prefetched.keysPages).get(id)
+          ? await prefetched.keysPages.get(id)
           : undefined;
         if (cached) return cached;
 
