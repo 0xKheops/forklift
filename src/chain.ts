@@ -271,22 +271,29 @@ export const createChain = (
   };
 
   const loadFromSource = async (initialBlock: Block, keys: HexString[]) => {
-    await loadSmallStorageItems(initialBlock, keys);
-    const unknownKeys = keys.filter((key) => {
-      const binKey = Binary.fromHex(key);
-      if (isLoaded(initialBlock.storageRoot, binKey)) return false;
-      const itemPrefix = storageItemPrefixOf(key);
-      if (!itemPrefix || !isExhaustive(initialBlock.storageRoot, itemPrefix))
-        return true;
-      initialBlock.storageRoot = insertValue(
-        initialBlock.storageRoot,
-        binKey,
-        binKey.length * 2,
-        null
-      );
-      return false;
-    });
-    await readFromSource(initialBlock, unknownKeys);
+    const unknownKeys = () =>
+      keys.filter((key) => {
+        const binKey = Binary.fromHex(key);
+        if (isLoaded(initialBlock.storageRoot, binKey)) return false;
+        const itemPrefix = storageItemPrefixOf(key);
+        if (!itemPrefix || !isExhaustive(initialBlock.storageRoot, itemPrefix))
+          return true;
+        initialBlock.storageRoot = insertValue(
+          initialBlock.storageRoot,
+          binKey,
+          binKey.length * 2,
+          null
+        );
+        return false;
+      });
+
+    const unknown = unknownKeys();
+    if (!unknown.length) return;
+    const ownRead = readFromSource(initialBlock, unknown);
+    const itemLoad = loadSmallStorageItems(initialBlock, unknown).then(() =>
+      unknownKeys().length ? ownRead : undefined
+    );
+    await Promise.race([ownRead, itemLoad]);
   };
 
   const getStorage = async (

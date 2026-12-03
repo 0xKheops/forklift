@@ -303,8 +303,9 @@ describe("chain.getStorage of storage item entries", () => {
   test("loads a small item whole on the first read into it", async () => {
     const { chain, calls, readKeys, hash } = await forkOf("supported");
 
-    const values = [];
-    for (const key of [smallKeys[0]!, absentSmallKey, ...smallKeys.slice(1)])
+    const values = [(await chain.getStorage(hash, smallKeys[0]!)).value];
+    await letBackgroundWorkRun();
+    for (const key of [absentSmallKey, ...smallKeys.slice(1)])
       values.push((await chain.getStorage(hash, key)).value);
 
     expect(values).toEqual([
@@ -312,18 +313,23 @@ describe("chain.getStorage of storage item entries", () => {
       null,
       ...smallKeys.slice(1).map(sourceValue),
     ]);
-    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 1 });
-    expect(readKeys.toSorted()).toEqual([smallPrefix, ...smallKeys]);
+    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 2 });
+    expect(readKeys).toEqual([
+      smallKeys[0]!,
+      smallPrefix,
+      ...smallKeys.slice(1),
+    ]);
   });
 
   test("knows every key of an empty item after the first read into it", async () => {
     const { chain, calls, readKeys, hash } = await forkOf("supported");
     const emptyPrefix: HexString = `0x${"dd".repeat(32)}`;
 
-    for (const key of [`${emptyPrefix}01`, `${emptyPrefix}02`] as const)
-      expect((await chain.getStorage(hash, key)).value).toBeNull();
-    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 1 });
-    expect(readKeys).toEqual([emptyPrefix]);
+    expect((await chain.getStorage(hash, `${emptyPrefix}01`)).value).toBeNull();
+    await letBackgroundWorkRun();
+    expect((await chain.getStorage(hash, `${emptyPrefix}02`)).value).toBeNull();
+    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 2 });
+    expect(readKeys).toEqual([`${emptyPrefix}01`, emptyPrefix]);
   });
 
   test("loads small items whole from a batch read", async () => {
@@ -334,6 +340,7 @@ describe("chain.getStorage of storage item entries", () => {
       absentSmallKey,
       mapKeys[0]!,
     ]);
+    await letBackgroundWorkRun();
     const values = [];
     for (const key of smallKeys)
       values.push((await chain.getStorage(hash, key)).value);
@@ -349,6 +356,7 @@ describe("chain.getStorage of storage item entries", () => {
       mapKeys[0]!,
       smallPrefix,
       ...smallKeys,
+      absentSmallKey,
     ]);
   });
 
@@ -430,6 +438,51 @@ describe("chain.getStorage of storage item entries", () => {
     expect((await entry).value).toEqual(sourceValue(smallKeys[0]!));
     expect(readKeys.toSorted()).toEqual([smallPrefix, ...smallKeys]);
   });
+
+  const forkWith = async (changeSource: (source: Source) => void) => {
+    const { source } = memorySource("supported");
+    changeSource(source);
+    const chain = createChain(source, idleExecutor, pino({ level: "silent" }));
+    return { chain, hash: await firstValueFrom(chain.finalized$) };
+  };
+  const stalled = () => new Promise<never>(() => {});
+
+  test("answers a point read while the item key listing stalls", async () => {
+    const { chain, hash } = await forkWith((source) => {
+      source.getKeysPage = stalled;
+    });
+
+    expect((await chain.getStorage(hash, smallKeys[0]!)).value).toEqual(
+      sourceValue(smallKeys[0]!)
+    );
+  }, 1000);
+
+  test("answers a point read while the item load stalls on another key", async () => {
+    const { chain, hash } = await forkWith((source) => {
+      const { getStorageBatch } = source;
+      source.getStorageBatch = (keys) =>
+        keys.includes(smallKeys[1]!) ? stalled() : getStorageBatch(keys);
+    });
+
+    expect((await chain.getStorage(hash, smallKeys[0]!)).value).toEqual(
+      sourceValue(smallKeys[0]!)
+    );
+  }, 1000);
+
+  test("fails a point read as soon as its own source read fails", async () => {
+    const { chain, hash } = await forkWith((source) => {
+      source.getKeysPage = stalled;
+      source.getStorageBatch = async () => {
+        throw new Error("source read failed");
+      };
+    });
+
+    const failure = await chain.getStorage(hash, smallKeys[0]!).then(
+      () => null,
+      (error: Error) => error.message
+    );
+    expect(failure).toBe("source read failed");
+  }, 1000);
 });
 
 describe("chain.getStorageDescendants", () => {
