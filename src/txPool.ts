@@ -1,6 +1,5 @@
 import { Binary, Enum, type HexString, type ResultPayload } from "polkadot-api";
 import {
-  combineLatest,
   firstValueFrom,
   from,
   map,
@@ -21,6 +20,19 @@ type Validation = {
   priority: bigint;
 };
 type BlockTxPool = Map<Uint8Array, Promise<Validation>>;
+export type TransactionValidityError = {
+  type: "Invalid" | "Unknown";
+  value: { type: string; value?: number };
+};
+export type TxValidity = ResultPayload<
+  {
+    priority: bigint;
+    longevity: bigint;
+    provides: Array<Uint8Array>;
+    requires: Array<Uint8Array>;
+  },
+  TransactionValidityError
+>;
 
 /**
  * This tx pool is simplified: There's just one set of transactions, that get
@@ -28,10 +40,13 @@ type BlockTxPool = Map<Uint8Array, Promise<Validation>>;
  */
 export interface TxPool {
   addTx: (tx: Uint8Array) => Promise<void>;
+  validateTx: (block: Block, tx: Uint8Array) => Promise<TxValidity>;
+  getProvidedTags: (block: Block) => Promise<Set<HexString>>;
   getTxsForBlock: (block: Block) => Promise<Uint8Array[]>;
   destroy: () => void;
 
   txAdded$: Observable<void>;
+  txEvicted$: Observable<Uint8Array>;
 }
 
 export const createTxPool = (
@@ -40,6 +55,7 @@ export const createTxPool = (
 ): TxPool => {
   const blocksTxPool: Record<HexString, BlockTxPool> = {};
   const txAdded$ = new Subject<void>();
+  const txEvicted$ = new Subject<Uint8Array>();
   const aliveTxs = new Map<
     Uint8Array,
     {
@@ -51,17 +67,7 @@ export const createTxPool = (
   const validateTx = async (
     block: Block,
     tx: Uint8Array
-  ): Promise<
-    ResultPayload<
-      {
-        priority: bigint;
-        longevity: bigint;
-        provides: Array<Uint8Array>;
-        requires: Array<Uint8Array>;
-      },
-      {}
-    >
-  > => {
+  ): Promise<TxValidity> => {
     const codec = await getCallCodec(
       block,
       "TaggedTransactionQueue",
@@ -87,15 +93,11 @@ export const createTxPool = (
     return codec.value.dec(result.result);
   };
 
-  const getAliveBlocks = async () => {
-    const chain = await chainP;
-    const [finalized, blocks] = await firstValueFrom(
-      combineLatest([chain.finalized$, chain.blocks$])
-    );
-
+  const getAliveBlocks = (chain: Chain, finalized: HexString) => {
     const heads: Block[] = [];
     const include = (hash: HexString) => {
-      const block = blocks[hash]!;
+      const block = chain.getBlock(hash);
+      if (!block) return;
       heads.push(block);
       block.children.forEach(include);
     };
@@ -108,6 +110,7 @@ export const createTxPool = (
     if (!status || status.pending.size || status.valid.size) return;
     aliveTxs.delete(tx);
     Object.values(blocksTxPool).forEach((blockTxPool) => blockTxPool.delete(tx));
+    txEvicted$.next(tx);
   };
 
   const getValidation = (block: Block, tx: Uint8Array) => {
@@ -194,37 +197,48 @@ export const createTxPool = (
       })
   );
 
+  const getReadyTxs = async (block: Block) => {
+    const blockTxPool = blocksTxPool[block.hash];
+    if (!blockTxPool) return [];
+
+    const awaitedTxs = await Promise.all(
+      blockTxPool.entries().map(async ([tx, validateP]) => {
+        try {
+          return { tx, validation: await validateP };
+        } catch {
+          return { tx, validation: null };
+        }
+      })
+    );
+
+    return sortValidatedTxs(awaitedTxs.filter((v) => v.validation != null));
+  };
+
   return {
     async addTx(tx) {
-      const blocks = await getAliveBlocks();
-
-      blocks.forEach((block) => {
-        const txPool = (blocksTxPool[block.hash] ??= new Map());
-        if (txPool.has(tx)) return;
-
-        txPool.set(tx, getValidation(block, tx));
-      });
+      const chain = await chainP;
+      await firstValueFrom(
+        chain.finalized$.pipe(
+          map((finalized) =>
+            getAliveBlocks(chain, finalized).forEach((block) => {
+              const txPool = (blocksTxPool[block.hash] ??= new Map());
+              if (!txPool.has(tx)) txPool.set(tx, getValidation(block, tx));
+            })
+          )
+        )
+      );
 
       txAdded$.next();
     },
-    getTxsForBlock: async (block) => {
-      const blockTxPool = blocksTxPool[block.hash];
-      if (!blockTxPool) return [];
-
-      const awaitedTxs = await Promise.all(
-        blockTxPool.entries().map(async ([tx, validateP]) => {
-          try {
-            return { tx, validation: await validateP };
-          } catch {
-            return { tx, validation: null };
-          }
-        })
-      );
-
-      const validTxs = awaitedTxs.filter((v) => v.validation != null);
-
-      return sortValidatedTxs(validTxs);
-    },
+    validateTx,
+    getProvidedTags: async (block) =>
+      new Set(
+        (await getReadyTxs(block)).flatMap(({ validation }) => [
+          ...validation.provides,
+        ])
+      ),
+    getTxsForBlock: async (block) =>
+      (await getReadyTxs(block)).map(({ tx }) => tx),
     destroy() {
       subscription.unsubscribe();
       for (const hash in blocksTxPool) {
@@ -234,6 +248,7 @@ export const createTxPool = (
       aliveTxs.clear();
     },
     txAdded$: txAdded$.asObservable(),
+    txEvicted$: txEvicted$.asObservable(),
   };
 };
 
@@ -299,5 +314,5 @@ const sortValidatedTxs = (
     Number(b.validation.priority - a.validation.priority)
   );
   // console.log("sorted transactions", sorted);
-  return sorted.map((v) => v.tx);
+  return sorted;
 };

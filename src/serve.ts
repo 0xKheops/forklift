@@ -3,7 +3,7 @@ import {
   type JsonRpcProvider,
 } from "@polkadot-api/substrate-client";
 import { filterObject } from "polkadot-api/utils";
-import { Subject } from "rxjs";
+import { ReplaySubject } from "rxjs";
 import {
   archive_v1_body,
   archive_v1_call,
@@ -45,6 +45,7 @@ import {
   forklift_xcm_push_hrmp,
   forklift_xcm_push_ump,
 } from "./rpc/forklift_xcm";
+import { legacyMethods } from "./rpc/legacy";
 import type { Connection, RpcMethod, ServerContext } from "./rpc/rpc_utils";
 import {
   transaction_v1_broadcast,
@@ -86,6 +87,7 @@ export const methods: Record<string, RpcMethod> = {
   forklift_xcm_push_ump,
   transaction_v1_broadcast,
   transaction_v1_stop,
+  ...legacyMethods,
 };
 
 export const createServer = (
@@ -107,7 +109,7 @@ export const createServer = (
 
   const provider: JsonRpcProvider = (_send) => {
     let disconnected = false;
-    const disconnect = new Subject<void>();
+    const disconnect = new ReplaySubject<void>(1);
     const send = (msg: JsonRpcMessage) => (disconnected ? null : _send(msg));
     const con: Connection = {
       send,
@@ -115,6 +117,7 @@ export const createServer = (
       context: {
         chainHead_v1_subs: {},
         archive_v1_storage_subs: {},
+        legacy_subs: {},
       },
     };
 
