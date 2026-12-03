@@ -405,18 +405,22 @@ export const createChain = (
       (await asyncInitialBlock).storageRoot,
       target.storageRoot
     );
-    const prevs = Object.fromEntries(
-      getDescendantNodes(diff.prev, new Uint8Array(), 0).map(
-        ({ key, node }) => [Binary.toHex(key), node.value]
-      )
-    );
+    const softDeletedKeys = (node: StorageNode) =>
+      getSoftDeletedDescendantKeys(node, new Uint8Array(), 0).map(Binary.toHex);
+    const prevs = Object.fromEntries([
+      ...softDeletedKeys(diff.prev).map((key) => [key, null] as const),
+      ...getDescendantNodes(diff.prev, new Uint8Array(), 0).map(
+        ({ key, node }) => [Binary.toHex(key), node.value] as const
+      ),
+    ]);
 
     const inserts = getDescendantNodes(diff.insert, new Uint8Array(), 0).map(
       ({ key, node }) => [Binary.toHex(key), node.value!] as const
     );
-    const deletes = diff.deleteValues.map(
-      ({ key }) => [Binary.toHex(key), null] as const
-    );
+    const deletes = [
+      ...softDeletedKeys(diff.insert),
+      ...diff.deleteValues.map(({ key }) => Binary.toHex(key)),
+    ].map((key) => [key, null] as const);
 
     return Object.fromEntries(
       [...inserts, ...deletes].map(([key, value]) => [

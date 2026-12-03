@@ -1,8 +1,9 @@
+import { blockHeader } from "@polkadot-api/substrate-bindings";
 import { describe, expect, test } from "bun:test";
 import pino from "pino";
 import { Binary, type HexString } from "polkadot-api";
 import { firstValueFrom } from "rxjs";
-import { createChain } from "./chain";
+import { createChain, type Chain } from "./chain";
 import type { Executor, RuntimeVersion } from "./executor/interface";
 import type { Source } from "./source";
 
@@ -53,11 +54,60 @@ const idleExecutor: Executor = {
   decodeProof: () => new Promise(() => {}),
 };
 
-const forkOf = async () => {
+const relayMetadata = Binary.toHex(
+  new Uint8Array(
+    await Bun.file(
+      new URL("../.papi/metadata/relay.scale", import.meta.url)
+    ).arrayBuffer()
+  )
+);
+
+const emptyBlockExecutor = (): Executor => {
+  let header: HexString = "0x";
+  const results: Record<string, HexString> = {
+    Metadata_metadata_at_version: relayMetadata,
+    AuraApi_slot_duration: "0xe02e000000000000",
+    BlockBuilder_apply_extrinsic: "0x0000",
+  };
+  return {
+    ...idleExecutor,
+    runRuntimeCall: async ({ call, params }) => {
+      if (call === "Core_initialize_block") header = params;
+      return {
+        result:
+          call === "BlockBuilder_finalize_block"
+            ? Binary.toHex(blockHeader.enc(blockHeader.dec(header)))
+            : (results[call] ?? "0x"),
+        storageDiff: [],
+        offchainStorageDiff: [],
+        runtimeLogs: [],
+      };
+    },
+  };
+};
+
+const forkOf = async (executor = idleExecutor) => {
   const source = memorySource();
-  const chain = createChain(source, idleExecutor, pino({ level: "silent" }));
+  const chain = createChain(source, executor, pino({ level: "silent" }));
   const hash = await firstValueFrom(chain.finalized$);
   return { chain, hash };
+};
+
+const buildingFork = async () => {
+  const { chain, hash } = await forkOf(emptyBlockExecutor());
+  let height = 1;
+  const childOf = async (parent: HexString) =>
+    (
+      await chain.newBlock({
+        parent,
+        unsafeBlockHeight: ++height,
+        transactions: [],
+        xcm: { dmp: [], hrmp: {} },
+        storage: {},
+        disableOnIdle: false,
+      })
+    ).hash;
+  return { chain, hash, childOf };
 };
 
 describe("chain.getStorageDescendants", () => {
@@ -75,5 +125,96 @@ describe("chain.getStorageDescendants", () => {
     expect((await chain.getStorage(hash, mapKeys[1]!)).value).toEqual(
       new Uint8Array([9])
     );
+  });
+});
+
+describe("chain.getStorageDiff", () => {
+  const key = mapKeys[0]!;
+  const descendant: HexString = `${key}00`;
+  const sourceValue = Binary.fromText(key);
+  const absentKey: HexString = `${otherPrefix}01`;
+  const diffAt = async (
+    chain: Chain,
+    storageKey: HexString,
+    hash: HexString,
+    baseHash?: HexString
+  ) => (await chain.getStorageDiff(hash, baseHash))[storageKey];
+
+  test("reports deleting a key nobody loaded, with its prev once loaded", async () => {
+    const { chain, hash, childOf } = await buildingFork();
+    const child = await childOf(await childOf(hash));
+    chain.setStorage(child, { [key]: null });
+
+    expect(await diffAt(chain, key, child)).toEqual({
+      value: null,
+      prev: undefined,
+    });
+
+    await chain.getStorage(hash, key);
+
+    expect(await diffAt(chain, key, child)).toEqual({
+      value: null,
+      prev: sourceValue,
+    });
+  });
+
+  test("reports deleting a key that has descendants", async () => {
+    const { chain, hash, childOf } = await buildingFork();
+    const parent = await childOf(hash);
+    chain.setStorage(parent, { [descendant]: new Uint8Array([1]) });
+    const child = await childOf(parent);
+    chain.setStorage(child, { [key]: null });
+
+    expect(await diffAt(chain, key, child)).toEqual({
+      value: null,
+      prev: undefined,
+    });
+  });
+
+  test("reports an absent prev for a key deleted in the parent", async () => {
+    const { chain, hash, childOf } = await buildingFork();
+    await chain.getStorage(hash, key);
+    const parent = await childOf(hash);
+    chain.setStorage(parent, { [key]: null });
+    const child = await childOf(parent);
+    chain.setStorage(child, { [key]: new Uint8Array([7]) });
+
+    expect(await diffAt(chain, key, child)).toEqual({
+      value: new Uint8Array([7]),
+      prev: null,
+    });
+  });
+
+  test("reports an absent prev for a key the source doesn't have", async () => {
+    const { chain, hash, childOf } = await buildingFork();
+    await chain.getStorage(hash, absentKey);
+    const child = await childOf(hash);
+    chain.setStorage(child, { [absentKey]: new Uint8Array([7]) });
+
+    expect(await diffAt(chain, absentKey, child)).toEqual({
+      value: new Uint8Array([7]),
+      prev: null,
+    });
+  });
+
+  test("omits a key set again to the same value", async () => {
+    const { chain, hash, childOf } = await buildingFork();
+    const parent = await childOf(hash);
+    chain.setStorage(parent, { [key]: new Uint8Array([2]) });
+    const child = await childOf(parent);
+    chain.setStorage(child, { [key]: new Uint8Array([2]) });
+
+    expect(await diffAt(chain, key, child)).toBeUndefined();
+  });
+
+  test("omits a key the target inherits from the source", async () => {
+    const { chain, hash, childOf } = await buildingFork();
+    const base = await childOf(hash);
+    chain.setStorage(base, { [descendant]: sourceValue, [key]: sourceValue });
+    const target = await childOf(hash);
+    chain.setStorage(target, { [descendant]: sourceValue });
+    await chain.getStorage(hash, key);
+
+    expect(await diffAt(chain, key, target, base)).toBeUndefined();
   });
 });

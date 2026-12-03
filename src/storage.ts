@@ -172,7 +172,7 @@ export const getDiff = (
 
     if (otherNode) {
       if (completeBase) {
-        if (arrU8Eq(otherNode.hash, completeBase.hash)) continue;
+        if (otherNode === completeBase) continue;
 
         const childDiff = getDiff(
           completeBase,
@@ -196,7 +196,8 @@ export const getDiff = (
     }
   }
 
-  const completeValue = base.value ?? fallback?.value;
+  const completeValue =
+    base.value === undefined ? fallback?.value : base.value;
   if (other.value) {
     if (
       !completeValue ||
@@ -205,7 +206,7 @@ export const getDiff = (
       insert.value = other.value;
       prev.value = completeValue;
     }
-  } else if (completeValue) {
+  } else if (other.value === null && completeValue !== null) {
     deleteValues.push({
       key: prefix,
       nibbles,

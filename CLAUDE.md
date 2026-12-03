@@ -142,6 +142,7 @@ interface Chain {
 - `newBlocks$` emits block hashes as they're added (used by RPC subscriptions)
 - `getBlock` provides synchronous access to loaded blocks
 - `getStorageDiff` compares against parent by default, or a specified `baseHash`
+- `getStorageDiff` reports every deleted key, including keys never loaded from source; `prev: undefined` means the previous value is unknown, `prev: null` means the key was absent
 - No block pruning — forklift is for short-lived test scenarios, not long-running nodes
 - `hrmpChannels` holds para IDs that this chain has open outbound HRMP channels to; injected into `set_validation_data` relay proof every block so the runtime allows outbound XCM
 
