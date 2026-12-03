@@ -211,6 +211,37 @@ describe("prefetchedSource", () => {
     prefetched.destroy();
   }, 1000);
 
+  test("passes reads through when the source throws as the prefetch calls it", async () => {
+    await writeFile(
+      file,
+      [
+        '{"type":"value","key":"0xaa01"}',
+        '{"type":"keysPage","prefix":"0xaa","startKey":"0xaa01","count":10}',
+      ].join("\n")
+    );
+    const { source } = fakeSource();
+    const { getStorageBatch, getKeysPage } = source;
+    let throwing = true;
+    source.getStorageBatch = (keys) => {
+      if (throwing) throw new Error("not connected");
+      return getStorageBatch(keys);
+    };
+    source.getKeysPage = (prefix, startKey, count) => {
+      if (throwing) throw new Error("not connected");
+      return getKeysPage!(prefix, startKey, count);
+    };
+    const prefetched = prefetchedSource(source, { file, logger });
+    await prefetched.getStorage("0xbb01");
+    throwing = false;
+
+    expect(hex(await prefetched.getStorage("0xaa01"))).toBe("0x01");
+    expect(await prefetched.getKeysPage!("0xaa", "0xaa01", 10)).toEqual([
+      "0xaa02",
+      "0xaa03",
+    ]);
+    prefetched.destroy();
+  }, 1000);
+
   test("skips list lines that aren't reads", async () => {
     await writeFile(
       file,

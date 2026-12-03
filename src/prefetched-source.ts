@@ -75,25 +75,36 @@ export const prefetchedSource = (
     const valuesDone = mapConcurrently(
       valueChunks,
       PREFETCH_CONCURRENCY,
-      ({ keys, read }) =>
-        source.getStorageBatch(keys).then(read.resolve, (error) => {
+      async ({ keys, read }) => {
+        try {
+          read.resolve(await source.getStorageBatch(keys));
+        } catch (error) {
           log.warn({ error, keys: keys.length }, "could not prefetch values");
           read.resolve(undefined);
-        })
+        }
+      }
     );
     const pagesDone = mapConcurrently(
       pageReads,
       PREFETCH_CONCURRENCY,
-      ({ page, read }) =>
-        getKeysPage!
-          .call(source, page.prefix, page.startKey, page.count)
-          .then(read.resolve, (error) => {
-            log.warn(
-              { error, prefix: page.prefix },
-              "could not prefetch a key page"
-            );
-            read.resolve(undefined);
-          })
+      async ({ page, read }) => {
+        try {
+          read.resolve(
+            await getKeysPage!.call(
+              source,
+              page.prefix,
+              page.startKey,
+              page.count
+            )
+          );
+        } catch (error) {
+          log.warn(
+            { error, prefix: page.prefix },
+            "could not prefetch a key page"
+          );
+          read.resolve(undefined);
+        }
+      }
     );
 
     const values = new Map(
