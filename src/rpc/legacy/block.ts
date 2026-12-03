@@ -8,7 +8,10 @@ import {
   u8,
   Vector,
 } from "@polkadot-api/substrate-bindings";
-import type { StorageItemResponse } from "@polkadot-api/substrate-client";
+import {
+  BlockHashNotFoundError,
+  type StorageItemResponse,
+} from "@polkadot-api/substrate-client";
 import { Binary, type BlockHeader, type HexString } from "polkadot-api";
 import { firstValueFrom } from "rxjs";
 import type { Block } from "../../block-builder/create-block";
@@ -35,8 +38,24 @@ export const readBlock = async (
   const block = ctx.chain.getBlock(target);
   if (block) return forkedBlockReader(ctx, block);
   if (ctx.source.archive) return remoteBlockReader(ctx.source.archive, target);
-  throw new RpcError(-32602, `Unknown block ${target}`);
+  throw new UnknownBlockError(target);
 };
+
+class UnknownBlockError extends RpcError {
+  constructor(hash: HexString) {
+    super(-32602, `Unknown block ${hash}`);
+  }
+}
+
+export const nullIfUnknownBlock = <T>(read: Promise<T>): Promise<T | null> =>
+  read.catch((error) => {
+    if (
+      error instanceof UnknownBlockError ||
+      error instanceof BlockHashNotFoundError
+    )
+      return null;
+    throw error;
+  });
 
 const forkedBlockReader = (
   { chain, getOptions }: ServerContext,

@@ -5,9 +5,10 @@ import {
   Bytes,
   compact,
 } from "@polkadot-api/substrate-bindings";
-import type {
-  JsonRpcMessage,
-  StorageItemResponse,
+import {
+  BlockHashNotFoundError,
+  type JsonRpcMessage,
+  type StorageItemResponse,
 } from "@polkadot-api/substrate-client";
 import pino from "pino";
 import { Binary, Enum, type BlockHeader, type HexString } from "polkadot-api";
@@ -63,7 +64,7 @@ const createRemote = () => {
   const byHash = new Map(headers.map((h) => [hashOf(h), h]));
   const header = (hash: HexString) => {
     const found = byHash.get(hash);
-    if (!found) throw new Error("unknown block");
+    if (!found) throw new BlockHashNotFoundError(hash);
     return found;
   };
   const archive: NonNullable<Source["archive"]> = {
@@ -221,6 +222,7 @@ const createWorld = () => {
     forkBase,
     submitted,
     provider,
+    source,
     chain,
     newBlocks$,
     addBlock,
@@ -340,6 +342,33 @@ describe("legacy chain_* methods", () => {
     ]);
   });
 
+  test("chain_getHeader and chain_getBlock return null for a block neither the fork nor the remote node knows", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const unknown = `0x${"ab".repeat(32)}`;
+
+    expect(await rpc.request("chain_getHeader", [unknown])).toBeNull();
+    expect(await rpc.request("chain_getBlock", [unknown])).toBeNull();
+
+    world.source.archive = undefined;
+    expect(await rpc.request("chain_getHeader", [unknown])).toBeNull();
+    expect(await rpc.request("chain_getBlock", [unknown])).toBeNull();
+  });
+
+  test("chain_getHeader and chain_getBlock still report remote failures", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    world.source.archive!.getHeader = async () => {
+      throw new Error("upstream socket reset");
+    };
+
+    for (const method of ["chain_getHeader", "chain_getBlock"])
+      expect((await rpc.response(method, [world.remote.tip])).error).toEqual({
+        code: -32603,
+        message: "upstream socket reset",
+      });
+  });
+
   test("chain_getFinalizedHead returns the finalized block", async () => {
     const world = createWorld();
     const child = world.addBlock(world.forkBase.hash);
@@ -392,6 +421,20 @@ describe("legacy state_* methods", () => {
         changes: [[NUMBER_KEY, u32Hex(FORK_HEIGHT - 1)]],
       },
     ]);
+  });
+
+  test("state_* methods report an unknown block as an error", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const unknown = `0x${"ab".repeat(32)}`;
+
+    expect(
+      (await rpc.response("state_getStorage", [NUMBER_KEY, unknown])).error
+    ).toBeDefined();
+    world.source.archive = undefined;
+    expect(
+      (await rpc.response("state_getStorage", [NUMBER_KEY, unknown])).error
+    ).toBeDefined();
   });
 
   test("state_call runs the runtime call at the block", async () => {

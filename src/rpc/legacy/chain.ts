@@ -2,7 +2,7 @@ import { Binary, type HexString } from "polkadot-api";
 import { combineLatest, firstValueFrom, map, merge, take } from "rxjs";
 import type { Chain } from "../../chain";
 import type { ServerContext } from "../rpc_utils";
-import { readBlock, toJsonHeader } from "./block";
+import { nullIfUnknownBlock, readBlock, toJsonHeader } from "./block";
 import { legacyMethod } from "./method";
 
 export const chain_getBlockHash = legacyMethod<[number | null]>(
@@ -21,22 +21,31 @@ export const chain_getBlockHash = legacyMethod<[number | null]>(
 );
 
 export const chain_getHeader = legacyMethod<[HexString | null]>(
-  async ([hash], ctx) =>
-    toJsonHeader(await (await readBlock(ctx, hash)).header())
+  async ([hash], ctx) => {
+    const header = await nullIfUnknownBlock(
+      readBlock(ctx, hash).then((block) => block.header())
+    );
+    return header && toJsonHeader(header);
+  }
 );
 
 export const chain_getBlock = legacyMethod<[HexString | null]>(
-  async ([hash], ctx) => {
-    const block = await readBlock(ctx, hash);
-    const [header, body] = await Promise.all([block.header(), block.body()]);
-    return {
-      block: {
-        header: toJsonHeader(header),
-        extrinsics: body.map(Binary.toHex),
-      },
-      justifications: null,
-    };
-  }
+  async ([hash], ctx) =>
+    nullIfUnknownBlock(
+      readBlock(ctx, hash).then(async (block) => {
+        const [header, body] = await Promise.all([
+          block.header(),
+          block.body(),
+        ]);
+        return {
+          block: {
+            header: toJsonHeader(header),
+            extrinsics: body.map(Binary.toHex),
+          },
+          justifications: null,
+        };
+      })
+    )
 );
 
 export const chain_getFinalizedHead = legacyMethod(async (_, { chain }) =>
