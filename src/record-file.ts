@@ -2,6 +2,7 @@ import { appendFileSync, closeSync, createReadStream, openSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { createInterface } from "node:readline";
+import type { Readable } from "node:stream";
 import type { Logger } from "pino";
 import type { HexString } from "polkadot-api";
 
@@ -20,20 +21,19 @@ const parseRecord = <R>(
   }
 };
 
-const readRecords = async <R>(
-  path: string,
-  isRecord: (value: unknown) => value is R
+export const readRecords = async <R>(
+  input: Readable,
+  isRecord: (value: unknown) => value is R,
+  records: R[]
 ) => {
-  const records: R[] = [];
   const lines = createInterface({
-    input: createReadStream(path),
+    input,
     crlfDelay: Infinity,
   });
   for await (const line of lines) {
     const record = line && parseRecord(line, isRecord);
     if (record) records.push(record);
   }
-  return records;
 };
 
 const isMissingFile = (error: unknown) =>
@@ -55,9 +55,9 @@ export const openRecordFile = async <R>(
 ): Promise<RecordFile<R>> => {
   const { name, isRecord, log } = options;
 
-  let records: R[] = [];
+  const records: R[] = [];
   try {
-    records = await readRecords(path, isRecord);
+    await readRecords(createReadStream(path), isRecord, records);
   } catch (error) {
     if (!isMissingFile(error))
       log.warn({ path, error }, `could not read the ${name}`);
