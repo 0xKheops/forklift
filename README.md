@@ -257,14 +257,16 @@ block: 9_639_300
 cache: .forklift-cache
 ```
 
-Measured at block 9639300, listing the stakes of one coldkey (`StakeInfoRuntimeApi_get_stake_info_for_coldkey`):
+Measured at block 9639300. "Stake listing" lists the stakes of one coldkey (`StakeInfoRuntimeApi_get_stake_info_for_coldkey`); "First block" is one `dev_newBlock`. Cold runs read from the archive (the cold block ran with only the stake listing cached); warm runs restarted forklift on the same cache directory.
 
-| Run                      | Remote requests | Time  |
-| ------------------------ | --------------- | ----- |
-| Cold (empty cache)       | 9,935           | 516 s |
-| Warm (restart, same dir) | 4               | 4 s   |
+| Run                 | Remote requests | Time     |
+| ------------------- | --------------- | -------- |
+| Stake listing, cold | 9,935           | 516 s    |
+| Stake listing, warm | 4               | 4 s      |
+| First block, cold   | 6,724           | 40.6 min |
+| First block, warm   | 4               | 8.8 s    |
 
-The cold run left an 8.8 MB cache file with 9,931 records, which loads in well under a second. The warm run's requests are the block lookup itself (hash, header, body) and the method list.
+The warm requests are the block lookup (hash, header, body) and the method list. After both cold runs the cache file held 16,655 records in 10.6 MB.
 
 ## Storage Overrides
 
