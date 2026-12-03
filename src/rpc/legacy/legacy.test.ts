@@ -497,6 +497,26 @@ describe("legacy state_* methods", () => {
     ]);
   });
 
+  test("state_queryStorageAt reads each key once and answers no keys with no change sets", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(
+      await rpc.request("state_queryStorageAt", [
+        [NUMBER_KEY, "0x03", "0x1", NUMBER_KEY],
+      ])
+    ).toEqual([
+      {
+        block: world.forkBase.hash,
+        changes: [
+          [NUMBER_KEY, u32Hex(FORK_HEIGHT)],
+          ["0x03", null],
+        ],
+      },
+    ]);
+    expect(await rpc.request("state_queryStorageAt", [[]])).toEqual([]);
+  });
+
   test("storage keys that are not hex are rejected", async () => {
     const world = createWorld();
     const rpc = connect(world.provider);
@@ -720,6 +740,23 @@ describe("legacy subscriptions", () => {
       method: "state_runtimeVersion",
       result: { specName: "node-subtensor", specVersion: 498 },
     });
+  });
+
+  test("state_subscribeRuntimeVersion compares runtimes by value", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const sub = await rpc.request("state_subscribeRuntimeVersion");
+
+    const same = world.addBlock(world.forkBase.hash);
+    world.chain.getBlock(same)!.runtime = structuredClone(runtime);
+    world.setBest(same);
+    const upgraded = world.addBlock(same);
+    world.chain.getBlock(upgraded)!.runtime = { ...runtime, specVersion: 499 };
+    world.setBest(upgraded);
+
+    expect(
+      rpc.notifications(sub).map(({ result }) => result.specVersion)
+    ).toEqual([498, 499]);
   });
 
   test("unsubscribe stops notifications and only matches its own kind", async () => {

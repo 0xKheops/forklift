@@ -28,7 +28,7 @@ const storageKey = (key: unknown): HexString => {
 const storageKeys = (keys: unknown): HexString[] => {
   if (!Array.isArray(keys))
     throw new RpcError(-32602, "Storage keys must be an array");
-  return keys.map(storageKey);
+  return [...new Set(keys.map(storageKey))];
 };
 
 const readChangeSet = async (
@@ -51,9 +51,10 @@ export const state_getStorage = legacyMethod<[HexString, HexString | null]>(
 
 export const state_queryStorageAt = legacyMethod<
   [HexString[], HexString | null]
->(async ([keys, hash], ctx) => [
-  await readChangeSet(ctx, storageKeys(keys ?? []), hash),
-]);
+>(async ([requested, hash], ctx) => {
+  const keys = storageKeys(requested ?? []);
+  return keys.length ? [await readChangeSet(ctx, keys, hash)] : [];
+});
 
 export const state_call = legacyMethod<[string, HexString, HexString | null]>(
   async ([fnName, data, hash], ctx) => {
@@ -102,7 +103,11 @@ export const storage$ = ([requested]: [HexString[]], ctx: ServerContext) => {
 
 export const runtimeVersion$ = (_: [], { chain }: ServerContext) =>
   chain.best$.pipe(
-    map((hash) => chain.getBlock(hash)!.runtime),
-    distinctUntilChanged(),
-    map((runtime) => toJsonRuntimeVersion(decodeRuntimeNames(runtime)))
+    map((hash) =>
+      toJsonRuntimeVersion(decodeRuntimeNames(chain.getBlock(hash)!.runtime))
+    ),
+    distinctUntilChanged(
+      (previous, current) =>
+        JSON.stringify(previous) === JSON.stringify(current)
+    )
   );
