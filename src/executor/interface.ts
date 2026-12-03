@@ -17,7 +17,7 @@ export interface RuntimeCallParams {
   storage: {
     code: Uint8Array;
     getValue(key: HexString): Promise<Uint8Array | null>;
-    getDescendantKeys(prefix: HexString): Promise<HexString[]>;
+    getNextKey(prefix: HexString, key: HexString): Promise<HexString | null>;
   };
   call: string;
   params: HexString;

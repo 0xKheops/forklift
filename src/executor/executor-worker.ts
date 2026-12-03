@@ -8,7 +8,7 @@ type WorkerRuntimeCallParams = Omit<RuntimeCallParams, "storage"> & {
 
 type RuntimeCallStorage = Pick<
   RuntimeCallParams["storage"],
-  "getValue" | "getDescendantKeys"
+  "getValue" | "getNextKey"
 >;
 
 expose({
@@ -22,7 +22,7 @@ expose({
       storage: {
         code,
         getValue: storage.getValue,
-        getDescendantKeys: storage.getDescendantKeys,
+        getNextKey: storage.getNextKey,
       },
     });
   },

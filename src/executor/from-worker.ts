@@ -11,7 +11,7 @@ type WorkerRuntimeCallParams = Omit<RuntimeCallParams, "storage"> & {
 
 type RuntimeCallStorage = Pick<
   RuntimeCallParams["storage"],
-  "getValue" | "getDescendantKeys"
+  "getValue" | "getNextKey"
 >;
 
 // Comlink needs all functions into one argument, otherwise it promisifies everything.
@@ -44,7 +44,7 @@ export const fromWorker = (worker: Worker): Executor => {
         },
         proxy({
           getValue: (key) => storage.getValue(key),
-          getDescendantKeys: (prefix) => storage.getDescendantKeys(prefix),
+          getNextKey: (prefix, key) => storage.getNextKey(prefix, key),
         })
       );
     },

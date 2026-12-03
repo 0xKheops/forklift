@@ -7,7 +7,7 @@ A remake of [AcalaNetwork/chopsticks](https://github.com/AcalaNetwork/chopsticks
 1. **Multiple forks**: Unlike chopsticks which has one single head, forklift supports multiple concurrent forks
 2. **polkadot-api native**: Built entirely on polkadot-api instead of polkadot-js
 3. **smoldot runtime execution**: All runtime calls execute locally via smoldot, not on the remote node
-4. **New JSON-RPC spec only**: Uses only the new archive RPC methods, no legacy RPCs
+4. **New JSON-RPC spec first**: Uses the new archive RPC methods; the only legacy RPC is `state_getKeysPaged`, used when the remote supports it because the archive spec can't page through keys
 
 ## Architecture
 
@@ -26,6 +26,7 @@ interface Source {
   getStorage(key): Promise<Uint8Array | null>;
   getStorageBatch(keys): Promise<(Uint8Array | null)[]>;
   getStorageDescendants(prefix): Promise<Record<HexString, Uint8Array>>;
+  getKeysPage?(prefix, startKey, count): Promise<HexString[]>; // first `count` keys after startKey; fewer means none remain
   getChainSpecData(): Promise<ChainSpecData>;
   destroy(): void;
 }
@@ -34,6 +35,8 @@ interface Source {
 **Design decisions:**
 
 - `block` is a Promise (resolved asynchronously at init time) containing hash, header, and body
+- `getKeysPage` is optional; `wsSource` implements it with `state_getKeysPaged` and rejects with `KeysPageUnsupportedError` only when the remote answers "method not found" (JSON-RPC `-32601`); other errors reach the caller and paging stays on. `forkliftSource` implements it with the parent fork's `chain.getNextKey`, so a fork of a fork pages keys instead of loading whole prefixes
+- `wsSource.getStorageBatch` sends one single-key `archive_v1_storage` request per key, 64 at a time, keeping the order of `keys`: some archive nodes (Bittensor) never finish a storage request that asks for several keys
 - Returns `Uint8Array` not hex strings — binary-first
 - `destroy()` disconnects the underlying client
 - No `getCode()` — runtime code is just storage at key `:code` (`0x3a636f6465`)
@@ -65,6 +68,7 @@ interface StorageNode {
 - `getNode(root, key, nibbles)` — traverse to node at key
 - `getDiff(base, initialRoot, other)` — compute storage diff between two tries
 - `getDescendantNodes(node, prefix, nibbles)` — get all nodes with values under a prefix
+- `getNextKeyWithValue(node, after, path?, nibbles?)` — smallest key with a value under `node` (the node at `path`, `nibbles` deep) that sorts after `after`; the chain passes the prefix node so keys outside the prefix are never scanned
 - `forEachDescendant(root, cb)` — iterate all descendant nodes (used for marking exhaustive)
 
 **Design decisions:**
@@ -110,6 +114,7 @@ interface Chain {
   getStorage(hash, key): Promise<StorageNode>;
   getStorageBatch(hash, keys): Promise<StorageNode[]>;
   getStorageDescendants(hash, prefix): Promise<Record<HexString, StorageNode>>;
+  getNextKey(hash, prefix, key): Promise<HexString | null>; // next key under prefix after key
 
   // Returns diff relative to parent (or baseHash), with prev value when known
   getStorageDiff(
@@ -135,6 +140,8 @@ interface Chain {
 - Newer blocks check both their own trie AND initialBlock's trie (for newly loaded data)
 - `setStorage` directly modifies a block's storageRoot (for staging changes); `null` values trigger soft-deletes
 - Loading descendants from the source never overwrites values already in `initialBlock.storageRoot`, so `setStorage` changes on the initial block survive
+- `getNextKey` walks keys lazily: when the prefix is exhaustive in the block's (or initial block's) trie it answers from the trie; otherwise it merges the next source key (skipping keys soft-deleted in the block, but only up to the block's own next key) with the next key that has a value in the block's trie. A `key` that sorts before `prefix` starts the walk at `prefix` itself
+- Source keys come from `getKeysPage`, cached per prefix in pages of `KEYS_PAGE_SIZE` (`src/source-keys.ts`), so walking a page costs one request. When the first page of a walk holds the whole prefix (it starts at or before the prefix and has fewer than `KEYS_PAGE_SIZE` keys), the chain reads the values of those keys and of the prefix itself in one `getStorageBatch`, stores them in the initial block's trie without overwriting loaded keys, and marks the prefix exhaustive, so the rest of the walk and the value reads are local. Sources without it, or whose remote rejects it (`KeysPageUnsupportedError`, logged once), load the whole prefix with `getStorageDescendants` instead
 - `Chain.newBlock` takes a `type` and a `CreateBlockParams` (parent, transactions, xcm, storage, disableOnIdle, unsafeBlockHeight); `storage` overrides are applied to the parent trie before block execution so the runtime sees them
 - `changeFinalized` validates the block is a descendant of current finalized, updates best if needed
 - `changeBest` validates the block is a descendant of finalized
@@ -284,7 +291,7 @@ const version = await getRuntimeVersion(codeBytes);
 **JsCallback implementation:**
 
 - `getStorage` — checks `storageOverrides` first, then delegates to `chain.getStorage`
-- `getNextKey` — uses `chain.getStorageDescendants` merged with overlay to find next key
+- `getNextKey` — asks the storage for the next key (`RuntimeCallParams.storage.getNextKey`, backed by `chain.getNextKey`), skipping keys the overlay deletes until it passes the next key the overlay sets, and returns the smaller of the two
 - `offchainTimestamp` — returns `Date.now()`
 - `offchainRandomSeed` — returns crypto random bytes
 - `offchainGetStorage`, `offchainSubmitTransaction` — not implemented (return undefined/false)

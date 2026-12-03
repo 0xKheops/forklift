@@ -1,6 +1,7 @@
 import { blockHeader } from "@polkadot-api/substrate-bindings";
 import {
   createClient,
+  RpcError,
   type ChainSpecData,
   type SubstrateClient,
 } from "@polkadot-api/substrate-client";
@@ -32,6 +33,19 @@ export interface Source {
     prefix: HexString
   ): Promise<Record<HexString, Uint8Array>>;
 
+  /**
+   * Get the first `count` keys under `prefix` that sort strictly after
+   * `startKey`, in ascending order, or all remaining keys if fewer exist.
+   * Fewer than `count` keys means none remain after them.
+   * Rejects with `KeysPageUnsupportedError` when the remote can't list keys;
+   * other failures reject with their own error.
+   */
+  getKeysPage?(
+    prefix: HexString,
+    startKey: HexString,
+    count: number
+  ): Promise<HexString[]>;
+
   getChainSpecData(): Promise<ChainSpecData>;
 
   /** Disconnect from the source */
@@ -50,6 +64,36 @@ export interface Source {
     storageSubscription: SubstrateClient["archive"]["storageSubscription"];
   };
 }
+
+const METHOD_NOT_FOUND = -32601;
+
+export class KeysPageUnsupportedError extends Error {
+  constructor(cause: unknown) {
+    super("The source can't list storage keys by page", { cause });
+    this.name = "KeysPageUnsupportedError";
+  }
+}
+
+const STORAGE_READ_CONCURRENCY = 64;
+
+const mapConcurrently = async <T, R>(
+  items: T[],
+  concurrency: number,
+  map: (item: T) => Promise<R>
+): Promise<R[]> => {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const work = async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      results[index] = await map(items[index]!);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, work)
+  );
+  return results;
+};
 
 export const wsSource = (
   url: string | string[],
@@ -81,6 +125,10 @@ export const wsSource = (
     })
   );
   const archive = substrateClient.archive;
+  const readValue = async (blockHash: HexString, key: HexString) => {
+    const value = await archive.storage(blockHash, "value", key, null);
+    return value ? Binary.fromHex(value) : null;
+  };
 
   const block = new Promise<{
     blockHash: HexString;
@@ -134,34 +182,14 @@ export const wsSource = (
 
     async getStorage(key: HexString): Promise<Uint8Array | null> {
       const { blockHash } = await block;
-      // console.log("--" + key);
-      const value = await archive.storage(blockHash, "value", key, null);
-      return value ? Binary.fromHex(value) : null;
+      return readValue(blockHash, key);
     },
 
     async getStorageBatch(keys: HexString[]): Promise<(Uint8Array | null)[]> {
       const { blockHash } = await block;
-      return new Promise((resolve, reject) => {
-        const results = new Map<string, Uint8Array | null>();
-        const inputs = keys.map((key) => ({ key, type: "value" as const }));
-
-        const unsub = archive.storageSubscription(
-          blockHash,
-          inputs,
-          null,
-          (item) => {
-            results.set(
-              item.key,
-              item.value ? Binary.fromHex(item.value) : null
-            );
-          },
-          reject,
-          () => {
-            resolve(keys.map((key) => results.get(key) ?? null));
-            unsub();
-          }
-        );
-      });
+      return mapConcurrently(keys, STORAGE_READ_CONCURRENCY, (key) =>
+        readValue(blockHash, key)
+      );
     },
 
     async getStorageDescendants(
@@ -179,6 +207,20 @@ export const wsSource = (
         result[key] = Binary.fromHex(value);
       }
       return result;
+    },
+
+    async getKeysPage(prefix, startKey, count) {
+      const { blockHash } = await block;
+      try {
+        return await substrateClient.request<HexString[]>(
+          "state_getKeysPaged",
+          [prefix, count, startKey, blockHash]
+        );
+      } catch (error) {
+        throw error instanceof RpcError && error.code === METHOD_NOT_FOUND
+          ? new KeysPageUnsupportedError(error)
+          : error;
+      }
     },
 
     getChainSpecData() {
@@ -247,6 +289,17 @@ export const forkliftSource = (
       const hash = await blockHash;
       const nodes = await chain.getStorageDescendants(hash, prefix);
       return mapObject(nodes, (v) => v.value!);
+    },
+    getKeysPage: async (prefix, startKey, count) => {
+      const hash = await blockHash;
+      const keys: HexString[] = [];
+      let key: HexString | null = startKey;
+      while (keys.length < count) {
+        key = await chain.getNextKey(hash, prefix, key);
+        if (!key) break;
+        keys.push(key);
+      }
+      return keys;
     },
     destroy() {},
   };

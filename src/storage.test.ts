@@ -5,6 +5,7 @@ import {
   deleteValue,
   forEachDescendant,
   getDescendantNodes,
+  getNextKeyWithValue,
   getNode,
   insertValue,
   type StorageNode,
@@ -88,5 +89,32 @@ describe("deleteValue", () => {
     const prefix = Binary.fromHex("0x12");
 
     expect(getNode(deleted, prefix, prefix.length * 2)?.exhaustive).toBe(true);
+  });
+});
+
+describe("getNextKeyWithValue", () => {
+  const nextKey = (root: StorageNode, after: string) => {
+    const next = getNextKeyWithValue(root, Binary.fromHex(after));
+    return next && Binary.toHex(next);
+  };
+  const root = remove(
+    ["0x12", "0x1234", "0x1256", "0x20", "0x2001"].reduce(
+      (root, key) => insert(root, key, "value"),
+      createRoot()
+    ),
+    "0x1256"
+  );
+
+  test("walks the keys with a value in order", () => {
+    const walked: string[] = [];
+    for (let key = nextKey(root, "0x"); key; key = nextKey(root, key))
+      walked.push(key);
+
+    expect(walked).toEqual(["0x12", "0x1234", "0x20", "0x2001"]);
+  });
+
+  test("starts after keys that aren't stored", () => {
+    expect(nextKey(root, "0x1240")).toBe("0x20");
+    expect(nextKey(root, "0x2001")).toBeNull();
   });
 });

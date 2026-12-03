@@ -16,13 +16,15 @@ import {
 } from "./block-builder/create-block";
 import { setBlockMeta } from "./codecs";
 import type { Executor } from "./executor/interface";
-import type { Source } from "./source";
+import { KeysPageUnsupportedError, type Source } from "./source";
+import { createSourceKeys } from "./source-keys";
 import {
   createRoot,
   deleteValue,
   forEachDescendant,
   getDescendantNodes,
   getDiff,
+  getNextKeyWithValue,
   getNode,
   getSoftDeletedDescendantKeys,
   insertValue,
@@ -57,6 +59,11 @@ export interface Chain {
     hash: HexString,
     prefix: HexString
   ) => Promise<Record<HexString, StorageNode>>;
+  getNextKey: (
+    hash: HexString,
+    prefix: HexString,
+    key: HexString
+  ) => Promise<HexString | null>;
 
   // prev: undefined means unknown: the storage value wasn't loaded. So it was set, but we don't know the value we had previously
   // prev: null means the value was empty.
@@ -280,6 +287,39 @@ export const createChain = (
     });
   };
 
+  const storeWholePrefix = (
+    initialBlock: Block,
+    prefix: HexString,
+    entries: Array<[HexString, Uint8Array | null]>
+  ): StorageNode => {
+    const binPrefix = Binary.fromHex(prefix);
+    for (const [key, value] of entries) {
+      const binKey = Binary.fromHex(key);
+      if (isLoaded(initialBlock.storageRoot, binKey)) continue;
+      initialBlock.storageRoot = insertValue(
+        initialBlock.storageRoot,
+        binKey,
+        binKey.length * 2,
+        value
+      );
+    }
+    if (!getNode(initialBlock.storageRoot, binPrefix, binPrefix.length * 2))
+      initialBlock.storageRoot = insertValue(
+        initialBlock.storageRoot,
+        binPrefix,
+        binPrefix.length * 2,
+        null
+      );
+    const rootNode = getNode(
+      initialBlock.storageRoot,
+      binPrefix,
+      binPrefix.length * 2
+    )!;
+    rootNode.exhaustive = true;
+    forEachDescendant(rootNode, (node) => (node.exhaustive = true));
+    return rootNode;
+  };
+
   const loadDescendantsFromSource = async (
     prefix: HexString
   ): Promise<StorageNode> => {
@@ -298,31 +338,24 @@ export const createChain = (
 
     storageStats.misses++;
     const sourceDescendants = await source.getStorageDescendants(prefix);
-    for (const key in sourceDescendants) {
-      const binKey = Binary.fromHex(key);
-      if (isLoaded(initialBlock.storageRoot, binKey)) continue;
-      initialBlock.storageRoot = insertValue(
-        initialBlock.storageRoot,
-        binKey,
-        binKey.length * 2,
-        sourceDescendants[key]!
-      );
-    }
-    if (!getNode(initialBlock.storageRoot, binPrefix, binPrefix.length * 2))
-      initialBlock.storageRoot = insertValue(
-        initialBlock.storageRoot,
-        binPrefix,
-        binPrefix.length * 2,
-        null
-      );
-    const rootNode = getNode(
-      initialBlock.storageRoot,
-      binPrefix,
-      binPrefix.length * 2
-    )!;
-    rootNode.exhaustive = true;
-    forEachDescendant(rootNode, (node) => (node.exhaustive = true));
-    return rootNode;
+    return storeWholePrefix(
+      initialBlock,
+      prefix,
+      Object.entries(sourceDescendants) as Array<[HexString, Uint8Array]>
+    );
+  };
+
+  const loadWholePrefixValues = async (
+    prefix: HexString,
+    keys: HexString[]
+  ) => {
+    const keysWithPrefix = keys[0] === prefix ? keys : [prefix, ...keys];
+    const values = await source.getStorageBatch(keysWithPrefix);
+    storeWholePrefix(
+      await asyncInitialBlock,
+      prefix,
+      keysWithPrefix.map((key, i) => [key, values[i] ?? null])
+    );
   };
 
   const getStorageDescendants = async (
@@ -380,6 +413,92 @@ export const createChain = (
         : rootDescendants),
       ...getNodeDescendants(blockNode),
     };
+  };
+
+  const isExhaustive = (root: StorageNode, prefix: HexString) => {
+    const binPrefix = Binary.fromHex(prefix);
+    return !!getNode(root, binPrefix, binPrefix.length * 2)?.exhaustive;
+  };
+
+  const nextKeyWithValue = (
+    root: StorageNode,
+    prefix: HexString,
+    after: HexString
+  ): HexString | null => {
+    const binPrefix = Binary.fromHex(prefix);
+    const prefixNode = getNode(root, binPrefix, binPrefix.length * 2);
+    if (!prefixNode || (after > prefix && !after.startsWith(prefix)))
+      return null;
+    if (after < prefix && prefixNode.value) return prefix;
+    const next = getNextKeyWithValue(
+      prefixNode,
+      Binary.fromHex(after < prefix ? prefix : after),
+      binPrefix,
+      binPrefix.length * 2
+    );
+    return next && Binary.toHex(next);
+  };
+
+  const getKeysPage = source.getKeysPage?.bind(source);
+  let sourceKeys =
+    getKeysPage &&
+    createSourceKeys(async (prefix, startKey, count) => {
+      const keys = await getKeysPage(prefix, startKey, count);
+      const holdsWholePrefix =
+        startKey <= prefix && keys.length > 0 && keys.length < count;
+      if (holdsWholePrefix) await loadWholePrefixValues(prefix, keys);
+      return keys;
+    });
+
+  const nextSourceKey = async (
+    prefix: HexString,
+    after: HexString
+  ): Promise<HexString | null> => {
+    const initialBlock = await asyncInitialBlock;
+    if (sourceKeys && !isExhaustive(initialBlock.storageRoot, prefix)) {
+      try {
+        return await sourceKeys.nextKey(prefix, after);
+      } catch (error) {
+        if (!(error instanceof KeysPageUnsupportedError)) throw error;
+        if (sourceKeys) log.warn(error, "loading whole prefixes instead");
+        sourceKeys = undefined;
+      }
+    }
+
+    await loadDescendantsFromSource(prefix);
+    return nextKeyWithValue(initialBlock.storageRoot, prefix, after);
+  };
+
+  const getNextKey = async (
+    hash: HexString,
+    prefix: HexString,
+    key: HexString
+  ): Promise<HexString | null> => {
+    await asyncInitialBlock;
+    const block = assertBlock(hash);
+    if (isExhaustive(block.storageRoot, prefix))
+      return nextKeyWithValue(block.storageRoot, prefix, key);
+
+    const isDeletedInBlock = (candidate: HexString) => {
+      const binKey = Binary.fromHex(candidate);
+      return (
+        getNode(block.storageRoot, binKey, binKey.length * 2)?.value === null
+      );
+    };
+
+    let fromSource = await nextSourceKey(prefix, key);
+    while (true) {
+      const fromBlock = nextKeyWithValue(block.storageRoot, prefix, key);
+      const skipsSourceKey =
+        fromSource !== null &&
+        (!fromBlock || fromSource < fromBlock) &&
+        isDeletedInBlock(fromSource);
+      if (!skipsSourceKey)
+        return (
+          [fromSource, fromBlock].filter((k) => k !== null).sort()[0] ?? null
+        );
+      fromSource = await nextSourceKey(prefix, fromSource!);
+    }
   };
 
   const getStorageDiff = async (hash: HexString, baseHash?: HexString) => {
@@ -480,6 +599,7 @@ export const createChain = (
     getStorage,
     getStorageBatch,
     getStorageDescendants,
+    getNextKey,
     getStorageDiff,
     hrmpChannels: hrmpEgressChannels,
     openHrmpChannel: (recipientParaId) =>
