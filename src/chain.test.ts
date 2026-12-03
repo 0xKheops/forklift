@@ -165,6 +165,23 @@ describe("chain.getStorage", () => {
       expect(await read(chain, hash)).toEqual(written);
     });
   }
+
+  test("returns one state for a batch read across a pending write", async () => {
+    const source = memorySource();
+    const { chain, hash } = await forkOf(idleExecutor, source);
+    const [warm, cold] = mapKeys as [HexString, HexString];
+    await chain.getStorage(hash, warm);
+    const { started, release } = holdSourceReads(source);
+    const pending = chain.getStorageBatch(hash, [warm, cold]);
+    await started;
+    chain.setStorage(hash, { [warm]: written, [cold]: written });
+    release();
+
+    expect((await pending).map((node) => node.value)).toEqual([
+      written,
+      written,
+    ]);
+  });
 });
 
 describe("chain.getStorageDescendants", () => {

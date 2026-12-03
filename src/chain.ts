@@ -238,27 +238,17 @@ export const createChain = (
     const initialBlock = await asyncInitialBlock;
     const block = assertBlock(hash);
 
-    const keysIndexed = keys.map((key, idx) => ({ key, idx }));
-    const pending = new Array<{
-      binKey: Uint8Array;
-      key: HexString;
-      idx: number;
-    }>();
-
-    const result = keysIndexed.map(({ key, idx }) => {
-      const binKey = Binary.fromHex(key);
+    const loadedNode = (binKey: Uint8Array) => {
       const node =
         getNode(block.storageRoot, binKey, binKey.length * 2) ??
         // The initialBlock's storage might mutate as data is loaded from source
         // and because of the immutable storage structure, newer blocks won't see that state.
         getNode(initialBlock.storageRoot, binKey, binKey.length * 2);
-
-      if (node?.value !== undefined) {
-        return node;
-      }
-      pending.push({ key, idx, binKey });
-      return null!;
-    });
+      return node?.value !== undefined ? node : null;
+    };
+    const pending = keys
+      .map((key) => ({ key, binKey: Binary.fromHex(key) }))
+      .filter(({ binKey }) => !loadedNode(binKey));
 
     if (pending.length) storageStats.misses++;
     else storageStats.hits++;
@@ -268,7 +258,7 @@ export const createChain = (
       : Promise.resolve([]));
 
     loadedResults.forEach((res, i) => {
-      const { idx, binKey } = pending[i]!;
+      const { binKey } = pending[i]!;
       if (!isLoaded(initialBlock.storageRoot, binKey))
         initialBlock.storageRoot = insertValue(
           initialBlock.storageRoot,
@@ -276,14 +266,15 @@ export const createChain = (
           binKey.length * 2,
           res
         );
-      result[idx] = getNode(
-        initialBlock.storageRoot,
-        binKey,
-        binKey.length * 2
-      )!;
     });
 
-    return result;
+    return keys.map((key) => {
+      const binKey = Binary.fromHex(key);
+      return (
+        loadedNode(binKey) ??
+        getNode(initialBlock.storageRoot, binKey, binKey.length * 2)!
+      );
+    });
   };
 
   const loadDescendantsFromSource = async (
