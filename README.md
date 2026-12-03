@@ -260,7 +260,7 @@ prefetch: .forklift-reads.ndjson
 - the list only grows; delete it to start over. In CI, persist the file between runs like a cache, and let one fork write it at a time
 - `--prefetch` only applies to direct mode; with `--config`, set `prefetch:` in the config file
 - the remote can be a pruned node, one without the `archive_v1_*` methods. A pruned node discards the state of blocks older than its pruning window, 256 blocks on a default Substrate node (about 50 minutes on Bittensor), and forklift reads the fork's block for the whole run, so keep each run inside that window. Past it, reads fail with "State already discarded"
-- requests the remote rate limits are retried for about a minute, waiting as long as the remote asks (`retry_after_ms`), or else 0.5 s doubling, never more than 8 s
+- key pages (`state_getKeysPaged`), bulk reads (`state_queryStorageAt`) and, on a pruned node, single reads (`state_getStorage`) are retried for about a minute when the remote rate limits them, waiting as long as the remote asks when `retry_after_ms` is a non-negative number, or else 0.5 s doubling, never more than 8 s. Single reads from an archive node (`archive_v1_storage`) aren't retried
 
 Measured on Bittensor at the latest finalized block with `wss://rpc.talisman.xyz/bittensor`, a pruned node. "Ready" runs from process start until the prefetch finished. "Stake probe" is the point call and the stake listing described in [Forking Bittensor](#forking-bittensor). "First block" is one `dev_newBlock`, made before the probe. Each prefetched run used the list a cold run left (7,805 reads).
 
