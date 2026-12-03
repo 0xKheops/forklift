@@ -66,6 +66,12 @@ export interface Source {
 }
 
 const METHOD_NOT_FOUND = -32601;
+const RATE_LIMITED = -32004;
+const RATE_LIMIT_RETRIES = 10;
+const DEFAULT_RETRY_AFTER_MS = 500;
+
+const isRpcError = (error: unknown, code: number): error is RpcError =>
+  error instanceof RpcError && error.code === code;
 
 export class KeysPageUnsupportedError extends Error {
   constructor(cause: unknown) {
@@ -125,6 +131,22 @@ export const wsSource = (
     })
   );
   const archive = substrateClient.archive;
+
+  const request = async <T>(method: string, params: unknown[]): Promise<T> => {
+    for (let retries = 0; ; retries++) {
+      try {
+        return await substrateClient.request<T>(method, params);
+      } catch (error) {
+        if (!isRpcError(error, RATE_LIMITED) || retries >= RATE_LIMIT_RETRIES)
+          throw error;
+        const retryAfterMs =
+          error.data?.retry_after_ms ?? DEFAULT_RETRY_AFTER_MS;
+        log.debug({ method, retryAfterMs }, "rate limited, retrying");
+        await new Promise((resolve) => setTimeout(resolve, retryAfterMs));
+      }
+    }
+  };
+
   const readValue = async (blockHash: HexString, key: HexString) => {
     const value = await archive.storage(blockHash, "value", key, null);
     return value ? Binary.fromHex(value) : null;
@@ -212,12 +234,14 @@ export const wsSource = (
     async getKeysPage(prefix, startKey, count) {
       const { blockHash } = await block;
       try {
-        return await substrateClient.request<HexString[]>(
-          "state_getKeysPaged",
-          [prefix, count, startKey, blockHash]
-        );
+        return await request<HexString[]>("state_getKeysPaged", [
+          prefix,
+          count,
+          startKey,
+          blockHash,
+        ]);
       } catch (error) {
-        throw error instanceof RpcError && error.code === METHOD_NOT_FOUND
+        throw isRpcError(error, METHOD_NOT_FOUND)
           ? new KeysPageUnsupportedError(error)
           : error;
       }

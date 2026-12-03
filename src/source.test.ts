@@ -26,10 +26,11 @@ const header = Binary.toHex(
   })
 );
 
-type Reply = { result: unknown } | { error: { code: number; message: string } };
+type RemoteError = { code: number; message: string; data?: unknown };
+type Reply = { result: unknown } | { error: RemoteError };
 
 const fakeRemote = (
-  reply: (method: string, subscription: string) => Reply,
+  reply: (method: string, subscription: string, params: any[]) => Reply,
   notify: (method: string, params: any[]) => unknown[] = () => []
 ) => {
   const results: Record<string, unknown> = {
@@ -57,7 +58,7 @@ const fakeRemote = (
             id,
             ...(method in results
               ? { result: results[method] }
-              : reply(method, `${id}`)),
+              : reply(method, `${id}`, params)),
           })
         );
         for (const result of notify(method, params))
@@ -73,14 +74,19 @@ const fakeRemote = (
   });
 };
 
-const remoteFailingKeysPaged = (error: { code: number; message: string }) =>
+const remoteFailingKeysPaged = (error: RemoteError) =>
   fakeRemote(() => ({ error }));
+
+const methodNotFound = { code: -32601, message: "Method not found" };
 
 const remoteAnsweringSingleKeyStorage = (
   values: Record<HexString, HexString>
 ) =>
   fakeRemote(
-    (_, subscription) => ({ result: subscription }),
+    (method, subscription) =>
+      method === "state_queryStorageAt"
+        ? { error: methodNotFound }
+        : { result: subscription },
     (method, [, items]) =>
       method === "archive_v1_storage" && items.length === 1
         ? [
@@ -100,8 +106,7 @@ describe("wsSource.getKeysPage", () => {
   const cleanups: Array<() => void> = [];
   afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
 
-  const sourceFailingKeysPaged = (error: { code: number; message: string }) => {
-    const remote = remoteFailingKeysPaged(error);
+  const sourceOf = (remote: ReturnType<typeof fakeRemote>) => {
     const source: Source = wsSource(`ws://localhost:${remote.port}`, {
       atBlock: blockHash,
       logger: pino({ level: "silent" }),
@@ -112,12 +117,45 @@ describe("wsSource.getKeysPage", () => {
     });
     return source;
   };
+  const sourceFailingKeysPaged = (error: RemoteError) =>
+    sourceOf(remoteFailingKeysPaged(error));
+
+  const rateLimited = {
+    code: -32004,
+    message: "RPC work limit exceeded",
+    data: { retry_after_ms: 10 },
+  };
+
+  test("retries a rate limited request after the delay the remote asks for", async () => {
+    let requests = 0;
+    const source = sourceOf(
+      fakeRemote((method) =>
+        method === "state_getKeysPaged" && ++requests < 3
+          ? { error: rateLimited }
+          : { result: ["0xaa01"] }
+      )
+    );
+
+    expect(await source.getKeysPage!("0xaa", "0xaa", 10)).toEqual(["0xaa01"]);
+    expect(requests).toBe(3);
+  });
+
+  test("gives up on a remote that stays rate limited", async () => {
+    let requests = 0;
+    const source = sourceOf(
+      fakeRemote(() => (requests++, { error: rateLimited }))
+    );
+
+    const error = await source.getKeysPage!("0xaa", "0xaa", 10).catch(
+      (error: unknown) => error
+    );
+
+    expect(error).toMatchObject({ code: -32004 });
+    expect(requests).toBe(11);
+  });
 
   test("reports a remote without the method as unsupported", async () => {
-    const source = sourceFailingKeysPaged({
-      code: -32601,
-      message: "Method not found",
-    });
+    const source = sourceFailingKeysPaged(methodNotFound);
 
     await expect(
       source.getKeysPage!("0xaa", "0xaa", 10)
