@@ -33,7 +33,7 @@ export const chain_getBlockHash = legacyMethod<
     return (await source.archive?.getHashByHeight(height))?.[0] ?? null;
   };
   return Array.isArray(height)
-    ? Promise.all(height.map((item) => hashAt(blockHeight(item))))
+    ? Promise.all(height.map(blockHeight).map(hashAt))
     : hashAt(blockHeight(height));
 });
 

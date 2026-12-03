@@ -424,6 +424,21 @@ describe("legacy chain_* methods", () => {
       ).toBe(-32602);
   });
 
+  test("chain_getBlockHash checks every height of a list before reading any", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const reads: number[] = [];
+    world.remote.archive.getHashByHeight = async (height) => {
+      reads.push(height);
+      throw new Error("remote node unavailable");
+    };
+
+    expect(
+      (await rpc.response("chain_getBlockHash", [[99, false]])).error?.code
+    ).toBe(-32602);
+    expect(reads).toEqual([]);
+  });
+
   test("chain_getHeader returns a JSON header that re-encodes to the block hash", async () => {
     const world = createWorld();
     const rpc = connect(world.provider);
