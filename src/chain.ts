@@ -344,7 +344,6 @@ export const createChain = (
     prefix: HexString,
     entries: Array<[HexString, Uint8Array | null]>
   ): StorageNode => {
-    const binPrefix = Binary.fromHex(prefix);
     for (const [key, value] of entries) {
       const binKey = Binary.fromHex(key);
       if (isLoaded(initialBlock.storageRoot, binKey)) continue;
@@ -355,6 +354,14 @@ export const createChain = (
         value
       );
     }
+    return markWholePrefixLoaded(initialBlock, prefix);
+  };
+
+  const markWholePrefixLoaded = (
+    initialBlock: Block,
+    prefix: HexString
+  ): StorageNode => {
+    const binPrefix = Binary.fromHex(prefix);
     if (!getNode(initialBlock.storageRoot, binPrefix, binPrefix.length * 2))
       initialBlock.storageRoot = insertValue(
         initialBlock.storageRoot,
@@ -401,13 +408,15 @@ export const createChain = (
     prefix: HexString,
     keys: HexString[]
   ) => {
+    const initialBlock = await asyncInitialBlock;
     const keysWithPrefix = keys[0] === prefix ? keys : [prefix, ...keys];
-    const values = await source.getStorageBatch(keysWithPrefix);
-    storeWholePrefix(
-      await asyncInitialBlock,
-      prefix,
-      keysWithPrefix.map((key, i) => [key, values[i] ?? null])
+    await readFromSource(
+      initialBlock,
+      keysWithPrefix.filter(
+        (key) => !isLoaded(initialBlock.storageRoot, Binary.fromHex(key))
+      )
     );
+    markWholePrefixLoaded(initialBlock, prefix);
   };
 
   const getStorageDescendants = async (

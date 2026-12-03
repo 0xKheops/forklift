@@ -166,6 +166,8 @@ const forkWithHeldReads = async (
   return { chain, hash, readKeys, ...holdSourceReads(source) };
 };
 
+const letBackgroundWorkRun = () => Bun.sleep(0);
+
 const buildingFork = async (
   keysPage: "supported" | "unsupported" | "absent" = "absent"
 ) => {
@@ -413,6 +415,20 @@ describe("chain.getStorage of storage item entries", () => {
     expect((await chain.getStorage(hash, smallKeys[1]!)).value).toEqual(
       written
     );
+  });
+
+  test("reads the item key once when an item load overlaps its pending read", async () => {
+    const { chain, hash, readKeys, started, release } =
+      await forkWithHeldReads("supported");
+    const itemKey = chain.getStorage(hash, smallPrefix);
+    await started;
+    const entry = chain.getStorage(hash, smallKeys[0]!);
+    await letBackgroundWorkRun();
+    release();
+
+    expect((await itemKey).value).toEqual(sourceValue(smallPrefix));
+    expect((await entry).value).toEqual(sourceValue(smallKeys[0]!));
+    expect(readKeys.toSorted()).toEqual([smallPrefix, ...smallKeys]);
   });
 });
 
