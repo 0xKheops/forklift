@@ -16,6 +16,7 @@ import { mergeUint8 } from "polkadot-api/utils";
 import type { Block } from "./block-builder/create-block";
 import type { Chain } from "./chain";
 import { blockStorage } from "./executor/chainToStorage";
+import { subMapPrefixes, type SubMapPrefixOf } from "./storage-layout";
 
 type DynamicBuilder = ReturnType<typeof getDynamicBuilder>;
 const blockMeta = new WeakMap<
@@ -49,6 +50,17 @@ export const setBlockMeta = async (chain: Chain, block: Block) => {
       resolve({ lookup, dynamicBuilder, metadataRaw });
     })
   );
+};
+
+export const getSubMapPrefixes = async (
+  block: Block
+): Promise<SubMapPrefixOf> => {
+  const meta = await blockMeta.get(block);
+  if (!meta) {
+    throw new Error("Block doesn't have metadata set");
+  }
+
+  return subMapPrefixes(meta.lookup);
 };
 
 export const getConstant = async (

@@ -9,6 +9,7 @@ import type {
   DmpMessage,
 } from "./block-builder/create-block";
 import { createChain } from "./chain";
+import { getSubMapPrefixes } from "./codecs";
 import { executor } from "./executor/executor";
 import type { Executor } from "./executor/interface";
 import { createLogger } from "./logger";
@@ -84,7 +85,9 @@ export function forklift(
   let options = { ...defaultOptions, ...removeUndefinedProperties(opts) };
   const logger = options.logger ?? pino({ level: "silent" });
   const log = logger.child({ module: "forklift" });
-  const chain = createChain(source, options.executor, logger);
+  const chain = createChain(source, options.executor, logger, {
+    subMapPrefixes: getSubMapPrefixes,
+  });
   const txPool = createTxPool(chain, opts?.mockSignatureHost);
 
   runPrequeries(chain);
