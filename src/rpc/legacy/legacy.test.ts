@@ -1,0 +1,614 @@
+import { describe, expect, test } from "bun:test";
+import {
+  Blake2256,
+  blockHeader,
+  Bytes,
+  compact,
+} from "@polkadot-api/substrate-bindings";
+import type {
+  JsonRpcMessage,
+  StorageItemResponse,
+} from "@polkadot-api/substrate-client";
+import pino from "pino";
+import { Binary, Enum, type BlockHeader, type HexString } from "polkadot-api";
+import { mergeUint8 } from "polkadot-api/utils";
+import { BehaviorSubject, filter, Subject } from "rxjs";
+import type { Block } from "../../block-builder/create-block";
+import type { Chain } from "../../chain";
+import type { RuntimeVersion } from "../../executor/interface";
+import { createServer } from "../../serve";
+import type { Source } from "../../source";
+import type { TxPool, TxValidity } from "../../txPool";
+
+const FORK_HEIGHT = 100;
+const NUMBER_KEY: HexString = "0x01";
+const OTHER_KEY: HexString = "0x02";
+const runtime: RuntimeVersion = {
+  specName: Binary.toHex(Binary.fromText("node-subtensor")),
+  implName: Binary.toHex(Binary.fromText("node-subtensor")),
+  authoringVersion: 1,
+  specVersion: 498,
+  implVersion: 1,
+  apis: [["0xdf6acb689907609b", 5]],
+  transactionVersion: 2,
+  stateVersion: 1,
+};
+
+const makeHeader = (
+  number: number,
+  parentHash: HexString,
+  seed = String(number)
+): BlockHeader => ({
+  parentHash,
+  number,
+  stateRoot: Binary.toHex(Blake2256(Binary.fromText(`state ${seed}`))),
+  extrinsicRoot: Binary.toHex(Blake2256(Binary.fromText(`ext ${seed}`))),
+  digests: [
+    Enum("preRuntime", { engine: "aura", payload: "0x0102030405060708" }),
+    Enum("seal", { engine: "aura", payload: "0x0909" }),
+  ],
+});
+const hashOf = (header: BlockHeader) =>
+  Binary.toHex(Blake2256(blockHeader.enc(header)));
+const u32Hex = (n: number) =>
+  Binary.toHex(new Uint8Array(new Uint32Array([n]).buffer));
+
+const createRemote = () => {
+  const headers: BlockHeader[] = [];
+  let parent: HexString = `0x${"00".repeat(32)}`;
+  for (let n = 0; n < FORK_HEIGHT; n++) {
+    headers.push(makeHeader(n, parent));
+    parent = hashOf(headers[n]!);
+  }
+  const byHash = new Map(headers.map((h) => [hashOf(h), h]));
+  const header = (hash: HexString) => {
+    const found = byHash.get(hash);
+    if (!found) throw new Error("unknown block");
+    return found;
+  };
+  const archive: NonNullable<Source["archive"]> = {
+    getHashByHeight: async (n) => (headers[n] ? [hashOf(headers[n]!)] : []),
+    getHeader: async (hash) => header(hash),
+    getBody: async (hash) => [
+      Binary.fromText(`remote body ${header(hash).number}`),
+    ],
+    call: async (hash, fnName) => {
+      const { number } = header(hash);
+      if (fnName === "Metadata_metadata")
+        return Binary.toHex(Bytes().enc(Binary.fromText(`meta${number}`)));
+      throw new Error(`${fnName} not mocked`);
+    },
+    storageSubscription: ((
+      hash,
+      items,
+      _childTrie,
+      onItem,
+      _onError,
+      onDone
+    ) => {
+      const { number } = header(hash);
+      for (const item of items as Array<{ key: HexString }>)
+        if (item.key === NUMBER_KEY)
+          onItem({
+            key: item.key,
+            value: u32Hex(number),
+          } as StorageItemResponse);
+      onDone();
+      return () => {};
+    }) as NonNullable<Source["archive"]>["storageSubscription"],
+  };
+  return { genesis: hashOf(headers[0]!), tip: parent, archive };
+};
+
+const createWorld = () => {
+  const remote = createRemote();
+  const storage = new Map<HexString, Record<HexString, HexString>>();
+  const blocks$ = new BehaviorSubject<Record<HexString, Block>>({});
+  const newBlocks$ = new Subject<HexString>();
+  const best = new BehaviorSubject<HexString | null>(null);
+  const finalized = new BehaviorSubject<HexString | null>(null);
+
+  const insert = (
+    header: BlockHeader,
+    parent: HexString,
+    body: Uint8Array[],
+    values: Record<HexString, HexString>
+  ) => {
+    const block = {
+      hash: hashOf(header),
+      parent,
+      header,
+      body,
+      runtime,
+      code: Binary.fromText("wasm"),
+      children: [],
+    } as unknown as Block;
+    blocks$.getValue()[parent]?.children.push(block.hash);
+    storage.set(block.hash, values);
+    blocks$.next({ ...blocks$.getValue(), [block.hash]: block });
+    return block;
+  };
+
+  const forkBase = insert(
+    makeHeader(FORK_HEIGHT, remote.tip),
+    `0x${"00".repeat(32)}`,
+    [Binary.fromText("fork base body")],
+    { [NUMBER_KEY]: u32Hex(FORK_HEIGHT), [OTHER_KEY]: "0xaa" }
+  );
+  best.next(forkBase.hash);
+  finalized.next(forkBase.hash);
+
+  const chain = {
+    blocks$,
+    newBlocks$,
+    best$: best.pipe(filter((v) => v != null)),
+    finalized$: finalized.pipe(filter((v) => v != null)),
+    logger: pino({ level: "silent" }),
+    getBlock: (hash: HexString) => blocks$.getValue()[hash],
+    getStorageBatch: async (hash: HexString, keys: HexString[]) =>
+      keys.map((key) => {
+        const value = storage.get(hash)?.[key];
+        return { value: value ? Binary.fromHex(value) : undefined };
+      }),
+    executor: {
+      runRuntimeCall: async ({ call }: { call: string }) => ({
+        result:
+          call === "Metadata_metadata"
+            ? Binary.toHex(Bytes().enc(Binary.fromText("metadata")))
+            : Binary.toHex(Binary.fromText(call)),
+      }),
+    },
+  } as unknown as Chain;
+
+  const submitted: Uint8Array[] = [];
+  const txPool = {
+    validateTx: async (_block: Block, tx: Uint8Array): Promise<TxValidity> =>
+      tx[0] === 0xff
+        ? { success: false, value: Enum("Invalid", Enum("BadProof")) }
+        : {
+            success: true,
+            value: { priority: 0n, longevity: 1n, provides: [], requires: [] },
+          },
+    addTx: async (tx: Uint8Array) => {
+      submitted.push(tx);
+    },
+  } as unknown as TxPool;
+
+  const source = {
+    getChainSpecData: async () => ({
+      name: "Bittensor",
+      genesisHash: remote.genesis,
+      properties: { tokenSymbol: "TAO", tokenDecimals: 9, ss58Format: 42 },
+    }),
+    archive: remote.archive,
+  } as unknown as Source;
+
+  const provider = createServer(
+    {
+      source,
+      chain,
+      txPool,
+      newBlock: async () => forkBase.hash,
+      getOptions: () => ({} as never),
+      changeOptions: () => {},
+      xcm: { pushDmp: () => {}, pushUmp: () => {}, pushHrmp: () => {} },
+    },
+    {}
+  );
+
+  let blocksAdded = 0;
+  const addBlock = (
+    parent: HexString,
+    options: { body?: Uint8Array[]; values?: Record<HexString, HexString> } = {}
+  ) => {
+    const number = blocks$.getValue()[parent]!.header.number + 1;
+    const block = insert(
+      makeHeader(number, parent, `added ${++blocksAdded}`),
+      parent,
+      options.body ?? [],
+      {
+        ...storage.get(parent),
+        [NUMBER_KEY]: u32Hex(number),
+        ...options.values,
+      }
+    );
+    newBlocks$.next(block.hash);
+    return block.hash;
+  };
+
+  return {
+    remote,
+    forkBase,
+    submitted,
+    provider,
+    addBlock,
+    setBest: (hash: HexString) => best.next(hash),
+    finalize: (hash: HexString) => finalized.next(hash),
+  };
+};
+
+const settle = async (condition: () => boolean) => {
+  for (let i = 0; i < 100 && !condition(); i++) await Bun.sleep(1);
+};
+
+const connect = (provider: ReturnType<typeof createWorld>["provider"]) => {
+  const messages: JsonRpcMessage[] = [];
+  const connection = provider((msg) => messages.push(msg));
+  let nextId = 0;
+
+  const response = async (method: string, params: unknown[] = []) => {
+    const id = ++nextId;
+    connection.send({ jsonrpc: "2.0", id, method, params });
+    await settle(() => messages.some((m) => "id" in m && m.id === id));
+    return messages.find((m) => "id" in m && m.id === id) as
+      | { result: any; error?: undefined }
+      | {
+          result?: undefined;
+          error: { code: number; message: string; data?: string };
+        };
+  };
+  const request = async (method: string, params: unknown[] = []) => {
+    const msg = await response(method, params);
+    if (msg.error) throw new Error(`${method}: ${msg.error.message}`);
+    return msg.result;
+  };
+  const notifications = (subscription: string) =>
+    messages
+      .filter((m: any) => m.params?.subscription === subscription)
+      .map((m: any) => ({
+        method: m.method as string,
+        result: m.params.result,
+      }));
+
+  return {
+    response,
+    request,
+    notifications,
+    disconnect: () => connection.disconnect(),
+  };
+};
+
+const reencodedHash = (json: any) =>
+  Binary.toHex(
+    Blake2256(
+      mergeUint8([
+        Binary.fromHex(json.parentHash),
+        compact.enc(parseInt(json.number, 16)),
+        Binary.fromHex(json.stateRoot),
+        Binary.fromHex(json.extrinsicsRoot),
+        compact.enc(json.digest.logs.length),
+        ...json.digest.logs.map(Binary.fromHex),
+      ])
+    )
+  );
+
+describe("legacy chain_* methods", () => {
+  test("chain_getBlockHash resolves best, forked, pre-fork and future heights", async () => {
+    const world = createWorld();
+    const child = world.addBlock(world.forkBase.hash);
+    world.setBest(child);
+    const rpc = connect(world.provider);
+
+    expect(await rpc.request("chain_getBlockHash")).toBe(child);
+    expect(await rpc.request("chain_getBlockHash", [FORK_HEIGHT])).toBe(
+      world.forkBase.hash
+    );
+    expect(await rpc.request("chain_getBlockHash", [0])).toBe(
+      world.remote.genesis
+    );
+    expect(
+      await rpc.request("chain_getBlockHash", [FORK_HEIGHT + 5])
+    ).toBeNull();
+  });
+
+  test("chain_getHeader returns a JSON header that re-encodes to the block hash", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    const header = await rpc.request("chain_getHeader");
+    expect(Object.keys(header).sort()).toEqual([
+      "digest",
+      "extrinsicsRoot",
+      "number",
+      "parentHash",
+      "stateRoot",
+    ]);
+    expect(header.number).toBe("0x64");
+    expect(header.digest.logs).toHaveLength(2);
+    expect(reencodedHash(header)).toBe(world.forkBase.hash);
+
+    const preFork = await rpc.request("chain_getHeader", [world.remote.tip]);
+    expect(reencodedHash(preFork)).toBe(world.remote.tip);
+  });
+
+  test("chain_getBlock returns header and extrinsics for forked and pre-fork blocks", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(await rpc.request("chain_getBlock", [world.forkBase.hash])).toEqual({
+      block: {
+        header: await rpc.request("chain_getHeader", [world.forkBase.hash]),
+        extrinsics: [Binary.toHex(Binary.fromText("fork base body"))],
+      },
+      justifications: null,
+    });
+    const preFork = await rpc.request("chain_getBlock", [world.remote.tip]);
+    expect(preFork.block.extrinsics).toEqual([
+      Binary.toHex(Binary.fromText(`remote body ${FORK_HEIGHT - 1}`)),
+    ]);
+  });
+
+  test("chain_getFinalizedHead returns the finalized block", async () => {
+    const world = createWorld();
+    const child = world.addBlock(world.forkBase.hash);
+    world.setBest(child);
+    const rpc = connect(world.provider);
+
+    expect(await rpc.request("chain_getFinalizedHead")).toBe(
+      world.forkBase.hash
+    );
+  });
+});
+
+describe("legacy state_* methods", () => {
+  test("state_getStorage reads forked and pre-fork state", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(await rpc.request("state_getStorage", [NUMBER_KEY])).toBe(
+      u32Hex(FORK_HEIGHT)
+    );
+    expect(await rpc.request("state_getStorage", ["0x03"])).toBeNull();
+    expect(
+      await rpc.request("state_getStorage", [NUMBER_KEY, world.remote.tip])
+    ).toBe(u32Hex(FORK_HEIGHT - 1));
+  });
+
+  test("state_queryStorageAt returns one change set with nulls for missing keys", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(
+      await rpc.request("state_queryStorageAt", [[NUMBER_KEY, "0x03"]])
+    ).toEqual([
+      {
+        block: world.forkBase.hash,
+        changes: [
+          [NUMBER_KEY, u32Hex(FORK_HEIGHT)],
+          ["0x03", null],
+        ],
+      },
+    ]);
+    expect(
+      await rpc.request("state_queryStorageAt", [
+        [NUMBER_KEY],
+        world.remote.tip,
+      ])
+    ).toEqual([
+      {
+        block: world.remote.tip,
+        changes: [[NUMBER_KEY, u32Hex(FORK_HEIGHT - 1)]],
+      },
+    ]);
+  });
+
+  test("state_call runs the runtime call at the block", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(await rpc.request("state_call", ["Core_version", "0x"])).toBe(
+      Binary.toHex(Binary.fromText("Core_version"))
+    );
+  });
+
+  test("state_getRuntimeVersion returns text names and systemVersion", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(await rpc.request("state_getRuntimeVersion")).toEqual({
+      ...runtime,
+      specName: "node-subtensor",
+      implName: "node-subtensor",
+      systemVersion: 1,
+    });
+  });
+
+  test("state_getMetadata returns the metadata bytes without their length prefix", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(await rpc.request("state_getMetadata")).toBe(
+      Binary.toHex(Binary.fromText("metadata"))
+    );
+    expect(await rpc.request("state_getMetadata", [world.remote.tip])).toBe(
+      Binary.toHex(Binary.fromText(`meta${FORK_HEIGHT - 1}`))
+    );
+  });
+});
+
+describe("legacy system_* methods", () => {
+  test("system methods describe the forked chain", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(await rpc.request("system_chain")).toBe("Bittensor");
+    expect(await rpc.request("system_name")).toBe("forklift");
+    expect(await rpc.request("system_properties")).toEqual({
+      tokenSymbol: "TAO",
+      tokenDecimals: 9,
+      ss58Format: 42,
+    });
+    expect(await rpc.request("system_health")).toEqual({
+      peers: 0,
+      isSyncing: false,
+      shouldHavePeers: false,
+    });
+  });
+
+  test("rpc_methods lists the legacy methods", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    const { methods } = await rpc.request("rpc_methods");
+    expect(methods).toContain("chain_subscribeNewHeads");
+    expect(methods).toContain("chain_unsubscribeNewHeads");
+    expect(methods).toContain("author_unwatchExtrinsic");
+  });
+});
+
+describe("legacy subscriptions", () => {
+  test("head subscriptions follow new, best and finalized blocks", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const all = await rpc.request("chain_subscribeAllHeads");
+    const best = await rpc.request("chain_subscribeNewHeads");
+    const finalized = await rpc.request("chain_subscribeFinalizedHeads");
+
+    const a = world.addBlock(world.forkBase.hash);
+    const b = world.addBlock(a);
+    world.setBest(b);
+    world.finalize(b);
+
+    const hashes = (sub: string) =>
+      rpc.notifications(sub).map(({ result }) => reencodedHash(result));
+    expect(rpc.notifications(all).map(({ method }) => method)).toEqual([
+      "chain_allHead",
+      "chain_allHead",
+    ]);
+    expect(hashes(all)).toEqual([a, b]);
+    expect(hashes(best)).toEqual([world.forkBase.hash, b]);
+    expect(hashes(finalized)).toEqual([world.forkBase.hash, a, b]);
+  });
+
+  test("state_subscribeStorage sends a snapshot, then only changed keys", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const sub = await rpc.request("state_subscribeStorage", [
+      [NUMBER_KEY, OTHER_KEY],
+    ]);
+    await settle(() => rpc.notifications(sub).length === 1);
+
+    const next = world.addBlock(world.forkBase.hash);
+    world.setBest(next);
+    await settle(() => rpc.notifications(sub).length === 2);
+
+    expect(rpc.notifications(sub)).toEqual([
+      {
+        method: "state_storage",
+        result: {
+          block: world.forkBase.hash,
+          changes: [
+            [NUMBER_KEY, u32Hex(FORK_HEIGHT)],
+            [OTHER_KEY, "0xaa"],
+          ],
+        },
+      },
+      {
+        method: "state_storage",
+        result: {
+          block: next,
+          changes: [[NUMBER_KEY, u32Hex(FORK_HEIGHT + 1)]],
+        },
+      },
+    ]);
+  });
+
+  test("state_subscribeStorage without keys is rejected", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(
+      (await rpc.response("state_subscribeStorage", [[]])).error?.code
+    ).toBe(-32602);
+  });
+
+  test("state_subscribeRuntimeVersion sends the current runtime once", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const sub = await rpc.request("state_subscribeRuntimeVersion");
+    world.setBest(world.addBlock(world.forkBase.hash));
+
+    expect(rpc.notifications(sub)).toHaveLength(1);
+    expect(rpc.notifications(sub)[0]).toMatchObject({
+      method: "state_runtimeVersion",
+      result: { specName: "node-subtensor", specVersion: 498 },
+    });
+  });
+
+  test("unsubscribe stops notifications and only matches its own kind", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const sub = await rpc.request("chain_subscribeAllHeads");
+
+    expect(await rpc.request("chain_unsubscribeNewHeads", [sub])).toBe(false);
+    expect(await rpc.request("chain_unsubscribeAllHeads", [sub])).toBe(true);
+    expect(await rpc.request("chain_unsubscribeAllHeads", [sub])).toBe(false);
+    world.addBlock(world.forkBase.hash);
+
+    expect(rpc.notifications(sub)).toEqual([]);
+  });
+
+  test("disconnecting tears down the connection's subscriptions", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const sub = await rpc.request("chain_subscribeAllHeads");
+    rpc.disconnect();
+    world.addBlock(world.forkBase.hash);
+
+    expect(rpc.notifications(sub)).toEqual([]);
+  });
+});
+
+describe("legacy author_* methods", () => {
+  const transfer = Binary.toHex(Binary.fromText("signed transfer"));
+
+  test("author_submitExtrinsic pools the extrinsic and returns its hash", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(await rpc.request("author_submitExtrinsic", [transfer])).toBe(
+      Binary.toHex(Blake2256(Binary.fromHex(transfer)))
+    );
+    expect(world.submitted.map(Binary.toHex)).toEqual([transfer]);
+  });
+
+  test("invalid extrinsics are rejected before entering the pool", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    for (const method of [
+      "author_submitExtrinsic",
+      "author_submitAndWatchExtrinsic",
+    ])
+      expect((await rpc.response(method, ["0xff00"])).error).toEqual({
+        code: 1010,
+        message: "Invalid Transaction",
+        data: "Invalid.BadProof",
+      });
+    expect(world.submitted).toEqual([]);
+  });
+
+  test("author_submitAndWatchExtrinsic reports ready, inBlock, retracted and finalized", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const sub = await rpc.request("author_submitAndWatchExtrinsic", [transfer]);
+
+    const body = [Binary.fromHex(transfer)];
+    const losing = world.addBlock(world.forkBase.hash, { body });
+    const winning = world.addBlock(world.forkBase.hash, { body });
+    world.addBlock(winning);
+    world.finalize(winning);
+    world.addBlock(winning, { body });
+
+    expect(rpc.notifications(sub)).toEqual(
+      [
+        "ready",
+        { inBlock: losing },
+        { inBlock: winning },
+        { retracted: losing },
+        { finalized: winning },
+      ].map((result) => ({ method: "author_extrinsicUpdate", result }))
+    );
+    expect(await rpc.request("author_unwatchExtrinsic", [sub])).toBe(false);
+  });
+});
