@@ -1,6 +1,7 @@
 import { blockHeader } from "@polkadot-api/substrate-bindings";
 import {
   createClient,
+  RpcError,
   type ChainSpecData,
   type SubstrateClient,
 } from "@polkadot-api/substrate-client";
@@ -32,6 +33,16 @@ export interface Source {
     prefix: HexString
   ): Promise<Record<HexString, Uint8Array>>;
 
+  /**
+   * Get up to `count` keys under a prefix that sort after `startKey`.
+   * Rejects with `KeysPageUnsupportedError` when the remote can't list keys.
+   */
+  getKeysPage?(
+    prefix: HexString,
+    startKey: HexString,
+    count: number
+  ): Promise<HexString[]>;
+
   getChainSpecData(): Promise<ChainSpecData>;
 
   /** Disconnect from the source */
@@ -49,6 +60,13 @@ export interface Source {
 
     storageSubscription: SubstrateClient["archive"]["storageSubscription"];
   };
+}
+
+export class KeysPageUnsupportedError extends Error {
+  constructor(cause: unknown) {
+    super("The source can't list storage keys by page", { cause });
+    this.name = "KeysPageUnsupportedError";
+  }
 }
 
 export const wsSource = (
@@ -179,6 +197,20 @@ export const wsSource = (
         result[key] = Binary.fromHex(value);
       }
       return result;
+    },
+
+    async getKeysPage(prefix, startKey, count) {
+      const { blockHash } = await block;
+      try {
+        return await substrateClient.request<HexString[]>(
+          "state_getKeysPaged",
+          [prefix, count, startKey, blockHash]
+        );
+      } catch (error) {
+        throw error instanceof RpcError
+          ? new KeysPageUnsupportedError(error)
+          : error;
+      }
     },
 
     getChainSpecData() {
