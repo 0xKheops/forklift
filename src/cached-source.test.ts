@@ -157,7 +157,9 @@ describe("cachedSource", () => {
         '{"type":"value","key":"0xaa01","value":"0x01"}',
         '{"type":"value","key":"0xaa01"}',
         '{"type":"value","key":"0xaa02","value":7}',
+        '{"type":"value","key":"0xcc","value":"0xzz"}',
         '{"type":"descendants","prefix":"0xaa","entries":null}',
+        '{"type":"descendants","prefix":"0xaa","entries":[]}',
         '{"type":"keysPage","prefix":"0xaa","startKey":"0xaa01","count":10,"keys":[1]}',
       ].join("\n")
     );

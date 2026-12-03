@@ -47,11 +47,12 @@ const addRecord = (contents: CacheContents, record: CacheRecord) => {
 };
 
 const isHex = (value: unknown): value is HexString =>
-  typeof value === "string" && value.startsWith("0x");
+  typeof value === "string" && /^0x([0-9a-f]{2})*$/i.test(value);
 
 const isHexRecord = (value: unknown) =>
   typeof value === "object" &&
   value !== null &&
+  !Array.isArray(value) &&
   Object.entries(value).every(([key, entry]) => isHex(key) && isHex(entry));
 
 const isCacheRecord = (record: unknown): record is CacheRecord => {
