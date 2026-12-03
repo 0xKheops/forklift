@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { closeSync, openSync } from "node:fs";
 import {
   appendFile,
+  chmod,
   mkdtemp,
   readdir,
   readFile,
@@ -145,6 +146,72 @@ describe("cachedSource", () => {
     const { source, requests } = fakeSource("0x01");
     const cached = cachedSource(source, { dir, logger });
 
+    expect(hex(await cached.getStorage("0xaa01"))).toBe("0x01");
+    expect(requests).toEqual(["value 0xaa01"]);
+  });
+
+  test("skips records with missing or malformed fields", async () => {
+    await writeFile(
+      join(dir, "0x01.ndjson"),
+      [
+        '{"type":"value","key":"0xaa01","value":"0x01"}',
+        '{"type":"value","key":"0xaa01"}',
+        '{"type":"value","key":"0xaa02","value":7}',
+        '{"type":"descendants","prefix":"0xaa","entries":null}',
+        '{"type":"keysPage","prefix":"0xaa","startKey":"0xaa01","count":10,"keys":[1]}',
+      ].join("\n")
+    );
+    const { source, requests } = fakeSource("0x01");
+    const cached = cachedSource(source, { dir, logger });
+
+    expect(await readEverything(cached)).toEqual(expectedReads);
+    expect(requests).toEqual([
+      "value 0xcc",
+      "batch 0xaa02",
+      "descendants 0xaa",
+      "keys 0xaa 0xaa01 10",
+    ]);
+  });
+
+  test("serves a cache it can read but not write", async () => {
+    const first = cachedSource(fakeSource("0x01").source, { dir, logger });
+    await first.getStorage("0xaa01");
+    first.destroy();
+    const [file] = await readdir(dir);
+    await chmod(join(dir, file!), 0o444);
+    await chmod(dir, 0o555);
+
+    try {
+      const { source, requests } = fakeSource("0x01");
+      const cached = cachedSource(source, { dir, logger });
+      expect(hex(await cached.getStorage("0xaa01"))).toBe("0x01");
+      expect(hex(await cached.getStorage("0xaa02"))).toBe("0x02");
+      expect(requests).toEqual(["value 0xaa02"]);
+    } finally {
+      await chmod(dir, 0o755);
+    }
+  });
+
+  test("reads from the source when the cache can't be read", async () => {
+    await writeFile(
+      join(dir, "0x01.ndjson"),
+      '{"type":"value","key":"0xaa01","value":"0x09"}\n'
+    );
+    await chmod(join(dir, "0x01.ndjson"), 0o200);
+    const { source, requests } = fakeSource("0x01");
+    const cached = cachedSource(source, { dir, logger });
+
+    expect(hex(await cached.getStorage("0xaa01"))).toBe("0x01");
+    expect(requests).toEqual(["value 0xaa01"]);
+  });
+
+  test("reads from the source when the cache directory is a file", async () => {
+    const notADirectory = join(dir, "cache");
+    await writeFile(notADirectory, "");
+    const { source, requests } = fakeSource("0x01");
+    const cached = cachedSource(source, { dir: notADirectory, logger });
+
+    expect(hex(await cached.getStorage("0xaa01"))).toBe("0x01");
     expect(hex(await cached.getStorage("0xaa01"))).toBe("0x01");
     expect(requests).toEqual(["value 0xaa01"]);
   });

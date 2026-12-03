@@ -237,6 +237,7 @@ cache: .forklift-cache
 - `--cache` only applies to direct mode; with `--config`, set `cache:` in the config file (forklift warns and ignores `--cache`)
 - several chains can share one directory
 - the files only grow; delete the directory to start over
+- a cache directory that can't be written still serves the reads it holds; forklift warns and sends the rest to the remote node
 - in CI, persist the directory between runs. With `actions/cache`, a saved key is never overwritten, so put the block and the run id in the key and restore with a `restore-keys` prefix that names the block; reads added by a run are then saved for the next one
 
 ## Forking Bittensor
