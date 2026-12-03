@@ -486,18 +486,19 @@ export const createChain = (
       );
     };
 
-    const fromBlock = nextKeyWithValue(block.storageRoot, prefix, key);
-    const precedesBlockKey = (candidate: HexString) =>
-      !fromBlock || candidate < fromBlock;
     let fromSource = await nextSourceKey(prefix, key);
-    while (
-      fromSource &&
-      precedesBlockKey(fromSource) &&
-      isDeletedInBlock(fromSource)
-    )
-      fromSource = await nextSourceKey(prefix, fromSource);
-
-    return [fromSource, fromBlock].filter((k) => k !== null).sort()[0] ?? null;
+    while (true) {
+      const fromBlock = nextKeyWithValue(block.storageRoot, prefix, key);
+      const skipsSourceKey =
+        fromSource !== null &&
+        (!fromBlock || fromSource < fromBlock) &&
+        isDeletedInBlock(fromSource);
+      if (!skipsSourceKey)
+        return (
+          [fromSource, fromBlock].filter((k) => k !== null).sort()[0] ?? null
+        );
+      fromSource = await nextSourceKey(prefix, fromSource!);
+    }
   };
 
   const getStorageDiff = async (hash: HexString, baseHash?: HexString) => {

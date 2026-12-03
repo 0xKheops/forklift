@@ -374,6 +374,40 @@ describe("chain.getStorageDiff", () => {
 });
 
 describe("chain.getNextKey", () => {
+  for (const keysPage of ["supported", "absent"] as const)
+    test(`returns a live key when keys are deleted while the source lists them (${keysPage})`, async () => {
+      const { source } = memorySource(keysPage);
+      const started = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      const hold =
+        <A extends unknown[], R>(list: (...args: A) => Promise<R>) =>
+        async (...args: A) => {
+          started.resolve();
+          await released.promise;
+          return list(...args);
+        };
+      source.getStorageDescendants = hold(source.getStorageDescendants);
+      if (source.getKeysPage) source.getKeysPage = hold(source.getKeysPage);
+      const chain = createChain(source, idleExecutor, pino({ level: "silent" }));
+      const hash = await firstValueFrom(chain.finalized$);
+      const [deletedSourceKey, liveSourceKey] = mapKeys as [
+        HexString,
+        HexString,
+      ];
+      const deletedBlockKey = mapKey(1);
+      chain.setStorage(hash, { [deletedBlockKey]: new Uint8Array([1]) });
+
+      const pending = chain.getNextKey(hash, mapPrefix, mapPrefix);
+      await started.promise;
+      chain.setStorage(hash, {
+        [deletedSourceKey]: null,
+        [deletedBlockKey]: null,
+      });
+      released.resolve();
+
+      expect(await pending).toBe(liveSourceKey);
+    });
+
   test("walks the source keys across pages", async () => {
     const { chain, calls, hash } = await forkOf("supported");
 
