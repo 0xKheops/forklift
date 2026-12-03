@@ -13,6 +13,17 @@ export interface SourceKeys {
   nextKey(prefix: HexString, after: HexString): Promise<HexString | null>;
 }
 
+const firstIndexAfter = (sortedKeys: HexString[], key: HexString) => {
+  let low = 0;
+  let high = sortedKeys.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (sortedKeys[middle]! > key) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+};
+
 export const createSourceKeys = (
   getKeysPage: NonNullable<Source["getKeysPage"]>
 ): SourceKeys => {
@@ -42,12 +53,18 @@ export const createSourceKeys = (
     return page;
   };
 
+  const lastUsedPages = new Map<HexString, KeysPage>();
+  const findPage = (prefix: HexString, key: HexString) => {
+    const lastUsed = lastUsedPages.get(prefix);
+    if (lastUsed && covers(lastUsed, key)) return lastUsed;
+    return pagesByPrefix.get(prefix)?.find((page) => covers(page, key));
+  };
+
   return {
     async nextKey(prefix, after) {
-      const page =
-        pagesByPrefix.get(prefix)?.find((page) => covers(page, after)) ??
-        (await fetchPage(prefix, after));
-      return page.keys.find((key) => key > after) ?? null;
+      const page = findPage(prefix, after) ?? (await fetchPage(prefix, after));
+      lastUsedPages.set(prefix, page);
+      return page.keys[firstIndexAfter(page.keys, after)] ?? null;
     },
   };
 };

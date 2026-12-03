@@ -63,4 +63,28 @@ describe("createSourceKeys", () => {
     expect(results).toEqual([keys[0]!, keys[0]!]);
     expect(requests).toEqual([prefix]);
   });
+
+  test("walks a large prefix in linear time", async () => {
+    const largeKeys = Array.from(
+      { length: 400_000 },
+      (_, i): HexString => `0xaa${i.toString(16).padStart(8, "0")}`
+    );
+    const indexOf = (key: HexString) => parseInt(key.slice(4), 16);
+    const sourceKeys = createSourceKeys(async (_prefix, startKey, count) => {
+      const start = startKey === prefix ? 0 : indexOf(startKey) + 1;
+      return largeKeys.slice(start, start + count);
+    });
+
+    const startedAt = performance.now();
+    let walked = 0;
+    for (
+      let key = await sourceKeys.nextKey(prefix, prefix);
+      key;
+      key = await sourceKeys.nextKey(prefix, key)
+    )
+      walked++;
+
+    expect(walked).toBe(largeKeys.length);
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+  });
 });
