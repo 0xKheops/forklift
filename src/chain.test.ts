@@ -313,7 +313,7 @@ describe("chain.getStorage of storage item entries", () => {
       null,
       ...smallKeys.slice(1).map(sourceValue),
     ]);
-    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 2 });
+    expect(calls.keysPage).toBe(1);
     expect(readKeys).toEqual([
       smallKeys[0]!,
       smallPrefix,
@@ -351,7 +351,7 @@ describe("chain.getStorage of storage item entries", () => {
       sourceValue(mapKeys[0]!),
     ]);
     expect(values).toEqual(smallKeys.map(sourceValue));
-    expect(calls).toEqual({ keysPage: 2, descendants: 0, valueRequests: 2 });
+    expect(calls.keysPage).toBe(2);
     expect(readKeys.toSorted()).toEqual([
       mapKeys[0]!,
       smallPrefix,
@@ -459,9 +459,9 @@ describe("chain.getStorage of storage item entries", () => {
 
   test("answers a point read while the item load stalls on another key", async () => {
     const { chain, hash } = await forkWith((source) => {
-      const { getStorageBatch } = source;
-      source.getStorageBatch = (keys) =>
-        keys.includes(smallKeys[1]!) ? stalled() : getStorageBatch(keys);
+      const { getStorage } = source;
+      source.getStorage = (key) =>
+        key === smallKeys[1] ? stalled() : getStorage(key);
     });
 
     expect((await chain.getStorage(hash, smallKeys[0]!)).value).toEqual(
@@ -469,11 +469,53 @@ describe("chain.getStorage of storage item entries", () => {
     );
   }, 1000);
 
+  const failReadsOf = (
+    source: Source,
+    key: HexString,
+    failure: () => Promise<never>
+  ) => {
+    const { getStorage, getStorageBatch } = source;
+    source.getStorage = (read) => (read === key ? failure() : getStorage(read));
+    source.getStorageBatch = (reads) =>
+      reads.includes(key) ? failure() : getStorageBatch(reads);
+  };
+
+  test("answers another key of an item while the item load stalls on one value", async () => {
+    const { chain, hash } = await forkWith((source) =>
+      failReadsOf(source, smallKeys[1]!, stalled)
+    );
+
+    await chain.getStorage(hash, smallKeys[0]!);
+    await letBackgroundWorkRun();
+
+    expect((await chain.getStorage(hash, smallKeys[2]!)).value).toEqual(
+      sourceValue(smallKeys[2]!)
+    );
+  }, 1000);
+
+  test("answers another key of an item when the item load fails on one value", async () => {
+    const failure = Promise.withResolvers<never>();
+    failure.promise.catch(() => {});
+    const { chain, hash } = await forkWith((source) =>
+      failReadsOf(source, smallKeys[1]!, () => failure.promise)
+    );
+
+    await chain.getStorage(hash, smallKeys[0]!);
+    await letBackgroundWorkRun();
+    const other = chain.getStorage(hash, smallKeys[2]!);
+    await letBackgroundWorkRun();
+    failure.reject(new Error("source read failed"));
+
+    expect((await other).value).toEqual(sourceValue(smallKeys[2]!));
+  }, 1000);
+
   test("fails a point read as soon as its own source read fails", async () => {
     const { chain, hash } = await forkWith((source) => {
       source.getKeysPage = stalled;
-      source.getStorageBatch = async () => {
-        throw new Error("source read failed");
+      const { getStorage } = source;
+      source.getStorage = async (key) => {
+        if (key === smallKeys[0]) throw new Error("source read failed");
+        return getStorage(key);
       };
     });
 
@@ -514,12 +556,14 @@ describe("chain.getStorageDescendants", () => {
   });
 
   test("lists a prefix that fits one key page without the descendants request", async () => {
-    const { chain, calls, hash } = await forkOf("supported");
+    const { chain, calls, readKeys, hash } = await forkOf("supported");
 
     const descendants = await chain.getStorageDescendants(hash, smallPrefix);
 
     expect(Object.keys(descendants)).toEqual([smallPrefix, ...smallKeys]);
-    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 1 });
+    expect(calls.keysPage).toBe(1);
+    expect(calls.descendants).toBe(0);
+    expect(readKeys.toSorted()).toEqual([smallPrefix, ...smallKeys]);
   });
 
   test("lists a prefix larger than one key page with the descendants request", async () => {
@@ -757,8 +801,8 @@ describe("chain.getNextKey", () => {
     }
   );
 
-  test("reads a prefix that fits one key page in one value request", async () => {
-    const { chain, calls, hash } = await forkOf("supported");
+  test("reads each value of a prefix that fits one key page once", async () => {
+    const { chain, calls, readKeys, hash } = await forkOf("supported");
 
     expect(await walk(chain, hash, smallPrefix)).toEqual(smallKeys);
     for (const key of smallKeys)
@@ -766,7 +810,9 @@ describe("chain.getNextKey", () => {
         Binary.fromText(key)
       );
     expect(await chain.getNextKey(hash, smallPrefix, "0x")).toBe(smallPrefix);
-    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 1 });
+    expect(calls.keysPage).toBe(1);
+    expect(calls.descendants).toBe(0);
+    expect(readKeys.toSorted()).toEqual([smallPrefix, ...smallKeys]);
   });
 
   test("keeps block changes when it reads a whole prefix", async () => {

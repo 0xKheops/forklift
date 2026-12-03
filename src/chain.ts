@@ -220,29 +220,42 @@ export const createChain = (
     return node?.value !== undefined ? node : null;
   };
 
+  const SOURCE_READS_PER_CALL = 64;
   const pendingSourceReads = new Map<HexString, Promise<void>>();
   const readFromSource = (initialBlock: Block, keys: HexString[]) => {
     const unread = [...new Set(keys)].filter(
       (key) => !pendingSourceReads.has(key)
     );
-    if (unread.length) {
-      const values = source.getStorageBatch(unread);
-      unread.forEach((key, i) => {
-        const binKey = Binary.fromHex(key);
-        const read = values
-          .then((loaded) => {
-            if (!isLoaded(initialBlock.storageRoot, binKey))
-              initialBlock.storageRoot = insertValue(
-                initialBlock.storageRoot,
-                binKey,
-                binKey.length * 2,
-                loaded[i]!
-              );
-          })
-          .finally(() => pendingSourceReads.delete(key));
-        pendingSourceReads.set(key, read);
-      });
-    }
+    const values = unread.map(() =>
+      Promise.withResolvers<Uint8Array | null>()
+    );
+    let nextRead = 0;
+    const readInTurn = async () => {
+      while (nextRead < unread.length) {
+        const i = nextRead++;
+        await source
+          .getStorage(unread[i]!)
+          .then(values[i]!.resolve, values[i]!.reject);
+      }
+    };
+    for (let i = 0; i < Math.min(SOURCE_READS_PER_CALL, unread.length); i++)
+      readInTurn();
+
+    unread.forEach((key, i) => {
+      const binKey = Binary.fromHex(key);
+      const read = values[i]!.promise
+        .then((loaded) => {
+          if (!isLoaded(initialBlock.storageRoot, binKey))
+            initialBlock.storageRoot = insertValue(
+              initialBlock.storageRoot,
+              binKey,
+              binKey.length * 2,
+              loaded
+            );
+        })
+        .finally(() => pendingSourceReads.delete(key));
+      pendingSourceReads.set(key, read);
+    });
     return Promise.all(keys.map((key) => pendingSourceReads.get(key)));
   };
 
