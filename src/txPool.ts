@@ -93,10 +93,7 @@ export const createTxPool = (
     return codec.value.dec(result.result);
   };
 
-  const getAliveBlocks = async () => {
-    const chain = await chainP;
-    const finalized = await firstValueFrom(chain.finalized$);
-
+  const getAliveBlocks = (chain: Chain, finalized: HexString) => {
     const heads: Block[] = [];
     const include = (hash: HexString) => {
       const block = chain.getBlock(hash);
@@ -219,14 +216,17 @@ export const createTxPool = (
 
   return {
     async addTx(tx) {
-      const blocks = await getAliveBlocks();
-
-      blocks.forEach((block) => {
-        const txPool = (blocksTxPool[block.hash] ??= new Map());
-        if (txPool.has(tx)) return;
-
-        txPool.set(tx, getValidation(block, tx));
-      });
+      const chain = await chainP;
+      await firstValueFrom(
+        chain.finalized$.pipe(
+          map((finalized) =>
+            getAliveBlocks(chain, finalized).forEach((block) => {
+              const txPool = (blocksTxPool[block.hash] ??= new Map());
+              if (!txPool.has(tx)) txPool.set(tx, getValidation(block, tx));
+            })
+          )
+        )
+      );
 
       txAdded$.next();
     },

@@ -1175,6 +1175,26 @@ describe("legacy author_* methods", () => {
     world.txPool.destroy();
   });
 
+  test("a block published while the pool admits a transaction still carries it", async () => {
+    const world = createWorld({ withTxPool: true });
+    await answerValidations(world, (tx) => validTx([Binary.fromHex(tx)]));
+
+    const missedBy: number[] = [];
+    for (let ticks = 0; ticks < 20; ticks++) {
+      const tx = new Uint8Array([4, ticks]);
+      const admitted = world.txPool.addTx(tx);
+      for (let i = 0; i < ticks; i++) await Promise.resolve();
+      const child = world.chain.getBlock(world.addBlock(world.forkBase.hash))!;
+      await admitted;
+
+      if (!(await world.txPool.getTxsForBlock(child)).includes(tx))
+        missedBy.push(ticks);
+    }
+
+    expect(missedBy).toEqual([]);
+    world.txPool.destroy();
+  });
+
   test("author_submitAndWatchExtrinsic closes without updates when the pool refuses the extrinsic", async () => {
     const world = createWorld();
     world.txPool.addTx = async () => {
