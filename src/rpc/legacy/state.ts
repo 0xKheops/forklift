@@ -25,8 +25,8 @@ type StorageChangeSet = {
 
 const storageKey = (key: unknown): HexString => {
   const digits =
-    typeof key === "string" ? key.replace(/^0x/, "").toLowerCase() : "-";
-  if (!/^[0-9a-f]*$/.test(digits))
+    typeof key === "string" ? key.replace(/^0x/, "").toLowerCase() : null;
+  if (digits === null || !/^[0-9a-f]*$/.test(digits))
     throw new RpcError(-32602, `Invalid storage key ${key}`);
   return `0x${digits.length % 2 ? "0" : ""}${digits}`;
 };
