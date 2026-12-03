@@ -281,11 +281,59 @@ export const createChain = (
     return result;
   };
 
+  const loadDescendantsFromSource = async (
+    prefix: HexString
+  ): Promise<StorageNode> => {
+    const initialBlock = await asyncInitialBlock;
+    const binPrefix = Binary.fromHex(prefix);
+
+    const loadedNode = getNode(
+      initialBlock.storageRoot,
+      binPrefix,
+      binPrefix.length * 2
+    );
+    if (loadedNode?.exhaustive) {
+      storageStats.hits++;
+      return loadedNode;
+    }
+
+    storageStats.misses++;
+    const sourceDescendants = await source.getStorageDescendants(prefix);
+    const isLoaded = (binKey: Uint8Array) =>
+      getNode(initialBlock.storageRoot, binKey, binKey.length * 2)?.value !==
+      undefined;
+    for (const key in sourceDescendants) {
+      const binKey = Binary.fromHex(key);
+      if (isLoaded(binKey)) continue;
+      initialBlock.storageRoot = insertValue(
+        initialBlock.storageRoot,
+        binKey,
+        binKey.length * 2,
+        sourceDescendants[key]!
+      );
+    }
+    if (!getNode(initialBlock.storageRoot, binPrefix, binPrefix.length * 2))
+      initialBlock.storageRoot = insertValue(
+        initialBlock.storageRoot,
+        binPrefix,
+        binPrefix.length * 2,
+        null
+      );
+    const rootNode = getNode(
+      initialBlock.storageRoot,
+      binPrefix,
+      binPrefix.length * 2
+    )!;
+    rootNode.exhaustive = true;
+    forEachDescendant(rootNode, (node) => (node.exhaustive = true));
+    return rootNode;
+  };
+
   const getStorageDescendants = async (
     hash: HexString,
     prefix: HexString
   ): Promise<Record<HexString, StorageNode>> => {
-    const initialBlock = await asyncInitialBlock;
+    await asyncInitialBlock;
     const block = assertBlock(hash);
     const binPrefix = Binary.fromHex(prefix);
 
@@ -308,41 +356,7 @@ export const createChain = (
       return getNodeDescendants(blockNode);
     }
 
-    let rootNode = getNode(
-      initialBlock.storageRoot,
-      binPrefix,
-      binPrefix.length * 2
-    );
-    if (!rootNode?.exhaustive) {
-      storageStats.misses++;
-      const sourceDescendants = await source.getStorageDescendants(prefix);
-      if (!Object.keys(sourceDescendants).length)
-        initialBlock.storageRoot = insertValue(
-          initialBlock.storageRoot,
-          binPrefix,
-          binPrefix.length * 2,
-          null
-        );
-      for (const key in sourceDescendants) {
-        const binKey = Binary.fromHex(key);
-        initialBlock.storageRoot = insertValue(
-          initialBlock.storageRoot,
-          binKey,
-          binKey.length * 2,
-          sourceDescendants[key]!
-        );
-      }
-      // mark node as exhaustive
-      rootNode = getNode(
-        initialBlock.storageRoot,
-        binPrefix,
-        binPrefix.length * 2
-      )!;
-      rootNode.exhaustive = true;
-      forEachDescendant(rootNode, (node) => (node.exhaustive = true));
-    } else {
-      storageStats.hits++;
-    }
+    const rootNode = await loadDescendantsFromSource(prefix);
 
     // There's a temptation to propagate this exhaustive to the blockNode
     // but then it could mess up storage diffs.

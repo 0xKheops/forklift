@@ -134,6 +134,7 @@ interface Chain {
 - The `initialBlock.storageRoot` is mutated as data loads from source
 - Newer blocks check both their own trie AND initialBlock's trie (for newly loaded data)
 - `setStorage` directly modifies a block's storageRoot (for staging changes); `null` values trigger soft-deletes
+- Loading descendants from the source never overwrites values already in `initialBlock.storageRoot`, so `setStorage` changes on the initial block survive
 - `Chain.newBlock` takes a `type` and a `CreateBlockParams` (parent, transactions, xcm, storage, disableOnIdle, unsafeBlockHeight); `storage` overrides are applied to the parent trie before block execution so the runtime sees them
 - `changeFinalized` validates the block is a descendant of current finalized, updates best if needed
 - `changeBest` validates the block is a descendant of finalized
