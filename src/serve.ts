@@ -45,6 +45,7 @@ import {
   forklift_xcm_push_hrmp,
   forklift_xcm_push_ump,
 } from "./rpc/forklift_xcm";
+import { legacyMethods } from "./rpc/legacy";
 import type { Connection, RpcMethod, ServerContext } from "./rpc/rpc_utils";
 import {
   transaction_v1_broadcast,
@@ -86,6 +87,7 @@ export const methods: Record<string, RpcMethod> = {
   forklift_xcm_push_ump,
   transaction_v1_broadcast,
   transaction_v1_stop,
+  ...legacyMethods,
 };
 
 export const createServer = (
