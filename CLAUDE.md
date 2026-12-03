@@ -345,6 +345,7 @@ const createServer = (ctx: ServerContext): JsonRpcProvider
 | `chain_subscribeFinalizedHeads`  | legacy/subscriptions.ts |
 | `state_getStorage`               | legacy/state.ts         |
 | `state_queryStorageAt`           | legacy/state.ts         |
+| `state_getKeysPaged`             | legacy/state.ts         |
 | `state_call`                     | legacy/state.ts         |
 | `state_getRuntimeVersion`        | legacy/state.ts         |
 | `state_getMetadata`              | legacy/state.ts         |
@@ -513,6 +514,7 @@ The pre-spec dialect that polkadot-js style clients (e.g. the Talisman extension
 - Headers are JSON `{ parentHash, number: "0x…", stateRoot, extrinsicsRoot, digest: { logs } }`, each log the SCALE-encoded digest item, so re-encoding the JSON gives the block hash
 - `state_getRuntimeVersion` returns text `specName`/`implName` (forked blocks decode the executor's hex names; older blocks decode the remote `Core_version` by its Core API version, defaulting `transactionVersion` to 1 below Core v3 and `stateVersion` to 0 below Core v4) and adds `systemVersion`, matching a real node
 - Storage keys from clients are validated (non-hex → `-32602`), lowercased and left-padded to an even length (`0x123` → `0x0123`, as a real node does) before any lookup, so a differently written key never reaches the chain's storage cache; duplicates are read once in first-seen order, and `state_queryStorageAt` with no keys returns `[]`
+- `state_getKeysPaged [prefix, count, startKey?, hash?]` lists keys in ascending order by walking `chain.getNextKey` at a block resolved once (omitted → best). `prefix` and `startKey` go through the storage-key normaliser; a `null` or `0x` prefix lists every key. `count` must be a non-negative integer (`-32602`) of at most 1000 (`4002 count exceeds maximum value. value: N, max: 1000`, never capped silently). An explicit `startKey` is excluded even when no value is stored at it; with no `startKey`, or one before the prefix, the prefix key itself is listed when it holds a value; a `startKey` past the prefix range gives `[]`. Only blocks of the fork are listed: a block older than the fork is a `4003` error, not a remote read
 - `method.ts` — `legacyMethod(handler, failureCode?)` reads positional params and turns a thrown `RpcError` into a JSON-RPC error; anything else becomes `failureCode` (`-32603` by default, `4003` for `state_*` runtime and remote failures, like a real node's client error). Bad params stay `-32602`
 - `subscriptions.ts` — one table maps each subscribe method to its notification method, unsubscribe method and update stream. Unsubscribe methods: `chain_unsubscribeAllHeads`, `chain_unsubscribeNewHeads`, `chain_unsubscribeFinalizedHeads`, `state_unsubscribeStorage`, `state_unsubscribeRuntimeVersion`, `author_unwatchExtrinsic`. Subscriptions live in `con.context.legacy_subs`, end on `disconnect$`, and an unsubscribe only matches its own kind (`true`/`false` like a real node)
   - `chain_allHead`: current best, then every new block; `chain_newHead`: current best, then each best change; `chain_finalizedHead`: current finalized, then each finalized change (blocks finalized together with a descendant are skipped, like a real node)
@@ -521,7 +523,7 @@ The pre-spec dialect that polkadot-js style clients (e.g. the Talisman extension
   - `author_extrinsicUpdate`: `"ready"` once the pool holds the transaction (also for a transaction still waiting on another one; forklift never sends `"future"`), `{ inBlock }`, `{ retracted }` when the block that included it is pruned (every retraction of one finality update comes before `"invalid"`), `{ finalized }` (then the subscription ends), or `"invalid"` (then the subscription ends) once the pool evicts the transaction and no live block includes it
 - `author_submitExtrinsic` and `author_submitAndWatchExtrinsic` reject anything but whole hex bytes with `-32602`, then validate at best and fail without pooling: `1010 Invalid Transaction` for an invalid transaction, `1011 Unknown Transaction Validity` for an unknown validity, with `data` as a node writes it: the SDK's text for an invalid reason (`Stale` → `Transaction is outdated`), `Custom error: N` for an invalid custom code, and the variant name for an unknown reason (`CannotLookup`, `Custom(N)`)
 - `system_accountNextIndex` starts from the on-chain `AccountNonceApi_account_nonce` at best and advances while the best block's ready transactions provide the tag `account ++ encode(nonce)` (the tag `CheckNonce` provides), so pooled transactions are counted like on a real node
-- Not implemented: `state_getKeys`, `state_getKeysPaged`, `system_version`
+- Not implemented: `state_getKeys`, `system_version`, and `state_getKeysPaged` at blocks older than the fork
 
 ### chainSpec_v1 RPC (`src/rpc/chainSpec_v1.ts`)
 

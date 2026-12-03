@@ -8,6 +8,7 @@ import {
 } from "./chain";
 import {
   state_call,
+  state_getKeysPaged,
   state_getMetadata,
   state_getRuntimeVersion,
   state_getStorage,
@@ -29,6 +30,7 @@ export const legacyMethods: Record<string, RpcMethod> = {
   chain_getFinalizedHead,
   chain_getHeader,
   state_call,
+  state_getKeysPaged,
   state_getMetadata,
   state_getRuntimeVersion,
   state_getStorage,

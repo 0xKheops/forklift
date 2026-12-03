@@ -21,11 +21,11 @@ import {
 import pino from "pino";
 import { Binary, Enum, type BlockHeader, type HexString } from "polkadot-api";
 import { mergeUint8 } from "polkadot-api/utils";
-import { BehaviorSubject, filter, NEVER, Subject } from "rxjs";
+import { BehaviorSubject, filter, firstValueFrom, NEVER, Subject } from "rxjs";
 import type { Block } from "../../block-builder/create-block";
-import type { Chain } from "../../chain";
+import { createChain, type Chain } from "../../chain";
 import { getCallCodec, setBlockMeta } from "../../codecs";
-import type { RuntimeVersion } from "../../executor/interface";
+import type { Executor, RuntimeVersion } from "../../executor/interface";
 import { createServer } from "../../serve";
 import type { Source } from "../../source";
 import { createTxPool, type TxPool, type TxValidity } from "../../txPool";
@@ -757,6 +757,203 @@ describe("legacy state_* methods", () => {
     );
     expect(await rpc.request("state_getMetadata", [world.remote.tip])).toBe(
       Binary.toHex(Binary.fromText(`meta${FORK_HEIGHT - 1}`))
+    );
+  });
+});
+
+describe("state_getKeysPaged", () => {
+  const prefix: HexString = `0x${"aa".repeat(32)}`;
+  const sourceKeys = [
+    prefix,
+    `${prefix}01`,
+    `${prefix}02`,
+    `${prefix}03`,
+    `${prefix}04`,
+  ] as const;
+  const setOnBlock: HexString = `${prefix}0150`;
+  const outsidePrefix: HexString = `0x${"bb".repeat(32)}00`;
+  const codeKey: HexString = "0x3a636f6465";
+  const prefixKeys = [
+    prefix,
+    `${prefix}01`,
+    setOnBlock,
+    `${prefix}03`,
+    `${prefix}04`,
+  ];
+
+  const forkWithKeys = async () => {
+    const storage = new Map<HexString, Uint8Array>(
+      [codeKey, ...sourceKeys, outsidePrefix].map((key) => [
+        key,
+        Binary.fromText(key),
+      ])
+    );
+    const sortedKeys = [...storage.keys()].sort();
+    const archiveReads: string[] = [];
+    const source = {
+      block: Promise.resolve({
+        blockHash: `0x${"11".repeat(32)}`,
+        header: makeHeader(FORK_HEIGHT, `0x${"00".repeat(32)}`),
+        body: [],
+      }),
+      getStorage: async (key: HexString) => storage.get(key) ?? null,
+      getStorageBatch: async (keys: HexString[]) =>
+        keys.map((key) => storage.get(key) ?? null),
+      getStorageDescendants: async (keyPrefix: HexString) =>
+        Object.fromEntries(
+          sortedKeys
+            .filter((key) => key.startsWith(keyPrefix))
+            .map((key) => [key, storage.get(key)!])
+        ),
+      getKeysPage: async (
+        keyPrefix: HexString,
+        startKey: HexString,
+        count: number
+      ) =>
+        sortedKeys
+          .filter((key) => key.startsWith(keyPrefix) && key > startKey)
+          .slice(0, count),
+      getChainSpecData: () => new Promise(() => {}),
+      destroy: () => {},
+      archive: new Proxy(
+        {},
+        {
+          get: (_, method: string) => async () => {
+            archiveReads.push(method);
+            throw new Error("remote node unavailable");
+          },
+        }
+      ),
+    } as unknown as Source;
+    const chain = createChain(
+      source,
+      {
+        getRuntimeVersion: async () => runtime,
+        runRuntimeCall: () => new Promise(() => {}),
+      } as unknown as Executor,
+      pino({ level: "silent" })
+    );
+    const hash = await firstValueFrom(chain.finalized$);
+    chain.setStorage(hash, {
+      [setOnBlock]: new Uint8Array([1]),
+      [`${prefix}02`]: null,
+    });
+
+    const provider = createServer(
+      {
+        source,
+        chain,
+        txPool: {} as TxPool,
+        newBlock: async () => hash,
+        getOptions: () => ({} as never),
+        changeOptions: () => {},
+        xcm: { pushDmp: () => {}, pushUmp: () => {}, pushHrmp: () => {} },
+      },
+      {}
+    );
+    return { rpc: connect(provider), hash, archiveReads };
+  };
+
+  test("pages through the block's keys under the prefix in order", async () => {
+    const { rpc, hash } = await forkWithKeys();
+
+    const firstPage = await rpc.request("state_getKeysPaged", [
+      prefix,
+      3,
+      null,
+      null,
+    ]);
+    expect(firstPage).toEqual(prefixKeys.slice(0, 3));
+    expect(
+      await rpc.request("state_getKeysPaged", [
+        prefix,
+        3,
+        firstPage.at(-1),
+        hash,
+      ])
+    ).toEqual(prefixKeys.slice(3));
+  });
+
+  test("an explicit start key is excluded, even when no value is stored at it", async () => {
+    const { rpc } = await forkWithKeys();
+
+    expect(
+      await rpc.request("state_getKeysPaged", [prefix, 10, prefix])
+    ).toEqual(prefixKeys.slice(1));
+    expect(
+      await rpc.request("state_getKeysPaged", [prefix, 10, `${prefix}0110`])
+    ).toEqual(prefixKeys.slice(2));
+  });
+
+  test("a start key before the prefix starts at the prefix, one past it lists nothing", async () => {
+    const { rpc } = await forkWithKeys();
+
+    expect(
+      await rpc.request("state_getKeysPaged", [prefix, 10, "0x00"])
+    ).toEqual(prefixKeys);
+    expect(
+      await rpc.request("state_getKeysPaged", [prefix, 10, "0xbb"])
+    ).toEqual([]);
+  });
+
+  test("keys are read as a node reads storage keys, and no prefix lists every key", async () => {
+    const { rpc } = await forkWithKeys();
+    const everyKey = [codeKey, ...prefixKeys, outsidePrefix];
+
+    expect(
+      await rpc.request("state_getKeysPaged", [
+        prefix.toUpperCase().replace("0X", "0x"),
+        10,
+        `${prefix}01`.toUpperCase().replace("0X", "0x"),
+      ])
+    ).toEqual(prefixKeys.slice(2));
+    expect(await rpc.request("state_getKeysPaged", [null, 10, null])).toEqual(
+      everyKey
+    );
+    expect(await rpc.request("state_getKeysPaged", ["0x", 10, null])).toEqual(
+      everyKey
+    );
+    expect(await rpc.request("state_getKeysPaged", [prefix, 0, null])).toEqual(
+      []
+    );
+  });
+
+  test("count must be a whole number of at most 1000", async () => {
+    const { rpc } = await forkWithKeys();
+
+    for (const count of [-1, 1.5, "10", null, undefined])
+      expect(
+        (await rpc.response("state_getKeysPaged", [prefix, count])).error?.code
+      ).toBe(-32602);
+    expect(
+      (await rpc.response("state_getKeysPaged", [prefix, 1001])).error
+    ).toMatchObject({
+      code: 4002,
+      message: "count exceeds maximum value. value: 1001, max: 1000",
+    });
+  });
+
+  test("keys of a block outside the fork are an error, not a remote read", async () => {
+    const { rpc, archiveReads } = await forkWithKeys();
+
+    expect(
+      (
+        await rpc.response("state_getKeysPaged", [
+          prefix,
+          10,
+          null,
+          `0x${"22".repeat(32)}`,
+        ])
+      ).error?.code
+    ).toBe(4003);
+    expect(archiveReads).toEqual([]);
+  });
+
+  test("rpc_methods lists state_getKeysPaged", async () => {
+    const { rpc } = await forkWithKeys();
+
+    expect((await rpc.request("rpc_methods")).methods).toContain(
+      "state_getKeysPaged"
     );
   });
 });

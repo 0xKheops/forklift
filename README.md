@@ -412,11 +412,11 @@ Forklift serves a WebSocket JSON-RPC endpoint and currently includes methods in 
 - `forklift_xcm_*`
 - Legacy dialect:
   - `chain_getBlockHash`, `chain_getHeader`, `chain_getBlock`, `chain_getFinalizedHead`, `chain_subscribeAllHeads`, `chain_subscribeNewHeads`, `chain_subscribeFinalizedHeads`
-  - `state_getStorage`, `state_queryStorageAt`, `state_call`, `state_getRuntimeVersion`, `state_getMetadata`, `state_subscribeStorage`, `state_subscribeRuntimeVersion`
+  - `state_getStorage`, `state_queryStorageAt`, `state_getKeysPaged`, `state_call`, `state_getRuntimeVersion`, `state_getMetadata`, `state_subscribeStorage`, `state_subscribeRuntimeVersion`
   - `author_submitExtrinsic`, `author_submitAndWatchExtrinsic`
   - `system_chain`, `system_name`, `system_properties`, `system_health`, `system_accountNextIndex`
 
-Legacy calls without a block hash use the best block. Blocks older than the fork are read from the remote node.
+Legacy calls without a block hash use the best block. Blocks older than the fork are read from the remote node, except by `state_getKeysPaged`, which lists keys only at blocks of the fork.
 
 ## Acknowledgements
 

@@ -4,6 +4,7 @@ import {
   concatMap,
   distinctUntilChanged,
   filter,
+  firstValueFrom,
   map,
   pairwise,
   startWith,
@@ -60,6 +61,49 @@ export const state_queryStorageAt = stateMethod<
 >(async ([requested, hash], ctx) => {
   const keys = storageKeys(requested ?? []);
   return keys.length ? [await readChangeSet(ctx, keys, hash)] : [];
+});
+
+const MAX_KEYS_PAGE = 1000;
+
+const keysPageCount = (count: unknown) => {
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 0)
+    throw new RpcError(-32602, `Invalid count ${count}`);
+  if (count > MAX_KEYS_PAGE)
+    throw new RpcError(
+      4002,
+      `count exceeds maximum value. value: ${count}, max: ${MAX_KEYS_PAGE}`
+    );
+  return count;
+};
+
+const forkedBlockHash = async (
+  { chain }: ServerContext,
+  hash?: HexString | null
+) => {
+  const target = hash ?? (await firstValueFrom(chain.best$));
+  if (!chain.getBlock(target))
+    throw new RpcError(
+      CLIENT_ERROR,
+      `Keys are only listed for blocks of the fork, not ${target}`
+    );
+  return target;
+};
+
+export const state_getKeysPaged = stateMethod<
+  [HexString | null, number, HexString | null, HexString | null]
+>(async ([prefix, count, startKey, hash], ctx) => {
+  const limit = keysPageCount(count);
+  const keyPrefix = prefix == null ? "0x" : storageKey(prefix);
+  let cursor = startKey == null ? "0x" : storageKey(startKey);
+  const block = await forkedBlockHash(ctx, hash);
+
+  const keys: HexString[] = [];
+  while (keys.length < limit) {
+    const next = await ctx.chain.getNextKey(block, keyPrefix, cursor);
+    if (!next) break;
+    keys.push((cursor = next));
+  }
+  return keys;
 });
 
 export const state_call = stateMethod<[string, HexString, HexString | null]>(
