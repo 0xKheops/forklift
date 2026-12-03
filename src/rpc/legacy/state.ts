@@ -17,6 +17,20 @@ type StorageChangeSet = {
   changes: Array<[HexString, HexString | null]>;
 };
 
+const storageKey = (key: unknown): HexString => {
+  const digits =
+    typeof key === "string" ? key.replace(/^0x/, "").toLowerCase() : "-";
+  if (!/^[0-9a-f]*$/.test(digits))
+    throw new RpcError(-32602, `Invalid storage key ${key}`);
+  return `0x${digits.length % 2 ? "0" : ""}${digits}`;
+};
+
+const storageKeys = (keys: unknown): HexString[] => {
+  if (!Array.isArray(keys))
+    throw new RpcError(-32602, "Storage keys must be an array");
+  return keys.map(storageKey);
+};
+
 const readChangeSet = async (
   ctx: ServerContext,
   keys: HexString[],
@@ -31,15 +45,15 @@ const readChangeSet = async (
 };
 
 export const state_getStorage = legacyMethod<[HexString, HexString | null]>(
-  async ([key, hash], ctx) => {
-    if (!key) throw new RpcError(-32602, "Missing storage key");
-    return (await (await readBlock(ctx, hash)).storage([key]))[0];
-  }
+  async ([key, hash], ctx) =>
+    (await (await readBlock(ctx, hash)).storage([storageKey(key)]))[0]
 );
 
 export const state_queryStorageAt = legacyMethod<
   [HexString[], HexString | null]
->(async ([keys, hash], ctx) => [await readChangeSet(ctx, keys ?? [], hash)]);
+>(async ([keys, hash], ctx) => [
+  await readChangeSet(ctx, storageKeys(keys ?? []), hash),
+]);
 
 export const state_call = legacyMethod<[string, HexString, HexString | null]>(
   async ([fnName, data, hash], ctx) => {
@@ -72,8 +86,9 @@ const changedEntries = (
   ),
 });
 
-export const storage$ = ([keys]: [HexString[]], ctx: ServerContext) => {
-  if (!keys?.length)
+export const storage$ = ([requested]: [HexString[]], ctx: ServerContext) => {
+  const keys = storageKeys(requested ?? []);
+  if (!keys.length)
     throw new RpcError(-32602, "state_subscribeStorage requires storage keys");
 
   return ctx.chain.best$.pipe(

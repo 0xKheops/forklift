@@ -31,6 +31,7 @@ import type { TxPool, TxValidity } from "../../txPool";
 const FORK_HEIGHT = 100;
 const NUMBER_KEY: HexString = "0x01";
 const OTHER_KEY: HexString = "0x02";
+const LETTER_KEY: HexString = "0xab";
 const runtime: RuntimeVersion = {
   specName: Binary.toHex(Binary.fromText("node-subtensor")),
   implName: Binary.toHex(Binary.fromText("node-subtensor")),
@@ -144,7 +145,11 @@ const createWorld = () => {
     makeHeader(FORK_HEIGHT, remote.tip),
     `0x${"00".repeat(32)}`,
     [Binary.fromText("fork base body")],
-    { [NUMBER_KEY]: u32Hex(FORK_HEIGHT), [OTHER_KEY]: "0xaa" }
+    {
+      [NUMBER_KEY]: u32Hex(FORK_HEIGHT),
+      [OTHER_KEY]: "0xaa",
+      [LETTER_KEY]: "0xcc",
+    }
   );
   best.next(forkBase.hash);
   finalized.next(forkBase.hash);
@@ -461,6 +466,49 @@ describe("legacy state_* methods", () => {
     expect(
       (await rpc.response("state_getStorage", [NUMBER_KEY, unknown])).error
     ).toBeDefined();
+  });
+
+  test("storage keys are read as a node reads them: any case, odd lengths padded", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    expect(await rpc.request("state_getStorage", ["0xAB"])).toBe("0xcc");
+    expect(await rpc.request("state_getStorage", ["0x1"])).toBe(
+      u32Hex(FORK_HEIGHT)
+    );
+    expect(
+      await rpc.request("state_getStorage", ["0x1", world.remote.tip])
+    ).toBe(u32Hex(FORK_HEIGHT - 1));
+    expect(
+      await rpc.request("state_queryStorageAt", [["0x1", "0xAB"]])
+    ).toEqual([
+      {
+        block: world.forkBase.hash,
+        changes: [
+          [NUMBER_KEY, u32Hex(FORK_HEIGHT)],
+          [LETTER_KEY, "0xcc"],
+        ],
+      },
+    ]);
+    const sub = await rpc.request("state_subscribeStorage", [["0xAB"]]);
+    await settle(() => rpc.notifications(sub).length === 1);
+    expect(rpc.notifications(sub)[0]?.result.changes).toEqual([
+      [LETTER_KEY, "0xcc"],
+    ]);
+  });
+
+  test("storage keys that are not hex are rejected", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+
+    for (const [method, params] of [
+      ["state_getStorage", ["0xzz"]],
+      ["state_queryStorageAt", [["0x01", "0xzz"]]],
+      ["state_subscribeStorage", [["0xzz"]]],
+    ] as const)
+      expect((await rpc.response(method, [...params])).error?.code).toBe(
+        -32602
+      );
   });
 
   test("state_call runs the runtime call at the block", async () => {
