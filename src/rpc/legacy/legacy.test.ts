@@ -21,7 +21,7 @@ import {
 import pino from "pino";
 import { Binary, Enum, type BlockHeader, type HexString } from "polkadot-api";
 import { mergeUint8 } from "polkadot-api/utils";
-import { BehaviorSubject, filter, Subject } from "rxjs";
+import { BehaviorSubject, filter, NEVER, Subject } from "rxjs";
 import type { Block } from "../../block-builder/create-block";
 import type { Chain } from "../../chain";
 import { getCallCodec, setBlockMeta } from "../../codecs";
@@ -208,6 +208,7 @@ const createWorld = ({ withTxPool = false } = {}) => {
     addTx: async (tx: Uint8Array) => {
       submitted.push(tx);
     },
+    txEvicted$: NEVER,
   } as unknown as TxPool;
   if (withTxPool) {
     runtimeCalls.Metadata_metadata_at_version = async () =>
@@ -988,5 +989,26 @@ describe("legacy author_* methods", () => {
       ].map((result) => ({ method: "author_extrinsicUpdate", result }))
     );
     expect(await rpc.request("author_unwatchExtrinsic", [sub])).toBe(false);
+  });
+
+  test("author_submitAndWatchExtrinsic ends with invalid once the pool drops a transaction no block includes", async () => {
+    const world = createWorld({ withTxPool: true });
+    const rpc = connect(world.provider);
+    await answerValidations(world, (_tx, at) =>
+      at === world.forkBase.hash ? validTx([Binary.fromHex("0xab")]) : staleTx
+    );
+    const sub = await rpc.request("author_submitAndWatchExtrinsic", ["0x0407"]);
+
+    const next = world.addBlock(world.forkBase.hash);
+    world.setBest(next);
+    world.finalize(next);
+    await settle(() => rpc.notifications(sub).length === 2);
+
+    expect(rpc.notifications(sub).map(({ result }) => result)).toEqual([
+      "ready",
+      "invalid",
+    ]);
+    expect(await rpc.request("author_unwatchExtrinsic", [sub])).toBe(false);
+    world.txPool.destroy();
   });
 });

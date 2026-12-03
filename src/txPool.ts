@@ -43,6 +43,7 @@ export interface TxPool {
   destroy: () => void;
 
   txAdded$: Observable<void>;
+  txEvicted$: Observable<Uint8Array>;
 }
 
 export const createTxPool = (
@@ -51,6 +52,7 @@ export const createTxPool = (
 ): TxPool => {
   const blocksTxPool: Record<HexString, BlockTxPool> = {};
   const txAdded$ = new Subject<void>();
+  const txEvicted$ = new Subject<Uint8Array>();
   const aliveTxs = new Map<
     Uint8Array,
     {
@@ -109,6 +111,7 @@ export const createTxPool = (
     if (!status || status.pending.size || status.valid.size) return;
     aliveTxs.delete(tx);
     Object.values(blocksTxPool).forEach((blockTxPool) => blockTxPool.delete(tx));
+    txEvicted$.next(tx);
   };
 
   const getValidation = (block: Block, tx: Uint8Array) => {
@@ -248,6 +251,7 @@ export const createTxPool = (
       aliveTxs.clear();
     },
     txAdded$: txAdded$.asObservable(),
+    txEvicted$: txEvicted$.asObservable(),
   };
 };
 

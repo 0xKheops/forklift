@@ -249,6 +249,7 @@ interface TxPool {
   getTxsForBlock(block: Block): Promise<Uint8Array[]>;
   destroy(): void;
   txAdded$: Observable<void>;
+  txEvicted$: Observable<Uint8Array>;
 }
 ```
 
@@ -259,6 +260,7 @@ interface TxPool {
 - Pruned blocks' tx pools are cleared
 - `getTxsForBlock` awaits all pending validations, prunes invalid txs, then topologically sorts by `requires`/`provides` tags, with priority-based ordering within groups
 - `txAdded$` emits after a tx is added, allowing forklift to auto-build blocks
+- `txEvicted$` emits a tx once it is valid on no alive block and leaves the pool
 - `getProvidedTags(block)` waits for the block's pending validations and returns every tag its valid transactions provide
 - `validateTx` runs `TaggedTransactionQueue_validate_transaction` at one block without touching the pool; the legacy `author_*` methods use it to reject invalid extrinsics before `addTx`
 
@@ -516,7 +518,7 @@ The pre-spec dialect that polkadot-js style clients (e.g. the Talisman extension
   - `chain_allHead`: current best, then every new block; `chain_newHead`: current best, then each best change; `chain_finalizedHead`: current finalized, then each finalized change (blocks finalized together with a descendant are skipped, like a real node)
   - `state_storage`: a snapshot of all keys at best, then only the keys whose value changed on each new best; a best block whose storage read fails is logged and skipped, and the next one is diffed against the last snapshot sent
   - `state_runtimeVersion`: current runtime, then each runtime change (compared by value)
-  - `author_extrinsicUpdate`: `"ready"`, `{ inBlock }`, `{ retracted }` when that block is pruned, `{ finalized }` (then the subscription ends)
+  - `author_extrinsicUpdate`: `"ready"`, `{ inBlock }`, `{ retracted }` when that block is pruned, `{ finalized }` (then the subscription ends), or `"invalid"` (then the subscription ends) once the pool evicts the transaction and no live block includes it
 - `author_submitExtrinsic` and `author_submitAndWatchExtrinsic` validate at best first and fail without pooling: `1010 Invalid Transaction` for an invalid transaction, `1011 Unknown Transaction Validity` for an unknown validity, with the inner reason (e.g. `BadProof`) in `data`
 - `system_accountNextIndex` starts from the on-chain `AccountNonceApi_account_nonce` at best and advances while the best block's pool provides the tag `account ++ encode(nonce)` (the tag `CheckNonce` provides), so pooled transactions are counted like on a real node
 - Not implemented: `state_getKeys`, `state_getKeysPaged`, `system_version`

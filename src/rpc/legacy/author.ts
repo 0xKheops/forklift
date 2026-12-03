@@ -8,6 +8,10 @@ import {
   merge,
   mergeMap,
   of,
+  share,
+  startWith,
+  switchMap,
+  take,
   takeWhile,
   tap,
   type Observable,
@@ -18,6 +22,7 @@ import { legacyMethod, RpcError } from "./method";
 
 type ExtrinsicUpdate =
   | "ready"
+  | "invalid"
   | { inBlock: HexString }
   | { retracted: HexString }
   | { finalized: HexString };
@@ -76,16 +81,26 @@ export const extrinsicUpdates$ = async (
       ...finalized
         .filter((hash) => includedIn.has(hash))
         .map((hash) => ({ finalized: hash })),
-    ])
+    ]),
+    share()
+  );
+  const invalid$ = txPool.txEvicted$.pipe(
+    filter((evicted) => Binary.toHex(evicted) === txHex),
+    take(1),
+    switchMap(() => settled$.pipe(startWith(null))),
+    filter(() => includedIn.size === 0),
+    map(() => "invalid" as const)
   );
   const ready$ = defer(() => {
     txPool.addTx(tx);
     return of("ready" as const);
   });
 
-  return merge(inBlock$, settled$, ready$).pipe(
+  return merge(inBlock$, settled$, invalid$, ready$).pipe(
     takeWhile(
-      (update) => !(typeof update === "object" && "finalized" in update),
+      (update) =>
+        update !== "invalid" &&
+        !(typeof update === "object" && "finalized" in update),
       true
     )
   );
