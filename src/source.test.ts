@@ -251,6 +251,44 @@ describe("wsSource.getStorageBatch", () => {
     ]);
   });
 
+  test("reads keys given in any hex case from a remote that answers in lowercase", async () => {
+    const remote = fakeRemote((method, _, params) => {
+      if (method !== "state_queryStorageAt") return { error: methodNotFound };
+      const [requested, at] = params as [HexString[], HexString];
+      const lowercase = [...new Set(requested.map((key) => key.toLowerCase()))];
+      return {
+        result: [
+          {
+            block: at,
+            changes: lowercase.map((key) => [key, key === "0xaabb" ? key : null]),
+          },
+        ],
+      };
+    });
+    const source = wsSource(`ws://localhost:${remote.port}`, {
+      atBlock: blockHash,
+      logger: pino({ level: "silent" }),
+    });
+    cleanups.push(() => {
+      source.destroy();
+      remote.stop(true);
+    });
+
+    const values = await source.getStorageBatch([
+      "0xAABB",
+      "0xcc",
+      "0xaabb",
+      "0xAaBb",
+    ]);
+
+    expect(values.map((value) => value && Binary.toHex(value))).toEqual([
+      "0xaabb",
+      null,
+      "0xaabb",
+      "0xaabb",
+    ]);
+  });
+
   test("reads each key on its own when the remote answers single keys only", async () => {
     const remote = remoteAnsweringSingleKeyStorage({
       "0xaa01": "0x01",

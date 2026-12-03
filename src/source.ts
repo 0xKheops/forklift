@@ -163,10 +163,14 @@ export const wsSource = (
         request<StorageChangeSet[]>("state_queryStorageAt", [keys, blockHash])
     );
     const values = new Map(
-      changeSets.flatMap((changeSet) => changeSet[0]?.changes ?? [])
+      changeSets.flatMap((changeSet) =>
+        (changeSet[0]?.changes ?? []).map(
+          ([key, value]) => [key.toLowerCase(), value] as const
+        )
+      )
     );
     return keys.map((key) => {
-      const value = values.get(key);
+      const value = values.get(key.toLowerCase());
       return value ? Binary.fromHex(value) : null;
     });
   };
