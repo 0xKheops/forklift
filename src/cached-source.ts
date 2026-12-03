@@ -59,28 +59,40 @@ const readRecords = async function* (path: string) {
   }
 };
 
-const openCacheFile = async (path: string) => {
+const openCacheFile = async (path: string, log: Logger) => {
   const contents: CacheContents = {
     values: new Map(),
     descendants: new Map(),
     keysPages: new Map(),
   };
 
-  const file = openSync(path, "a");
+  let file: number | undefined = openSync(path, "a");
   let loaded = 0;
   for await (const record of readRecords(path)) {
     addRecord(contents, record);
     loaded++;
   }
 
+  const stopWriting = () => {
+    const openFile = file;
+    file = undefined;
+    if (openFile !== undefined) closeSync(openFile);
+  };
+
   return {
     contents,
     loaded,
     append(record: CacheRecord) {
       addRecord(contents, record);
-      appendFileSync(file, `\n${JSON.stringify(record)}\n`);
+      if (file === undefined) return;
+      try {
+        appendFileSync(file, `\n${JSON.stringify(record)}\n`);
+      } catch (error) {
+        log.warn({ path, error }, "stopped writing the source cache");
+        stopWriting();
+      }
     },
-    close: () => closeSync(file),
+    close: stopWriting,
   };
 };
 
@@ -100,7 +112,7 @@ export const cachedSource = (
     (cacheFile ??= source.block.then(async ({ blockHash }) => {
       await mkdir(options.dir, { recursive: true });
       const path = join(options.dir, `${blockHash}.ndjson`);
-      const cache = await openCacheFile(path);
+      const cache = await openCacheFile(path, log);
       log.info({ path, records: cache.loaded }, "loaded source cache");
       return cache;
     }));

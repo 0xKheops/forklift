@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFile, mkdtemp, readdir, rm } from "node:fs/promises";
+import { closeSync, openSync } from "node:fs";
+import {
+  appendFile,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
@@ -142,6 +150,68 @@ describe("cachedSource", () => {
     expect(hex(await second.getStorage("0xaa01"))).toBe("0x01");
     expect(hex(await second.getStorage("0xaa02"))).toBe("0x02");
     expect(requests).toEqual([]);
+  });
+
+  test("keeps serving reads when the cache file can't grow", async () => {
+    const script = join(dir, "reads.ts");
+    await writeFile(
+      script,
+      `
+import pino from "pino";
+import { cachedSource } from ${JSON.stringify(join(import.meta.dir, "cached-source.ts"))};
+const warnings: string[] = [];
+const logger = pino({ level: "warn" }, { write: (line: string) => warnings.push(JSON.parse(line).msg) });
+const value = new Uint8Array(4096).fill(7);
+let remoteReads = 0;
+const cached = cachedSource({
+  block: Promise.resolve({ blockHash: "0x01", header: {} as never, body: [] }),
+  getStorage: async () => (remoteReads++, value),
+  getStorageBatch: async (keys) => keys.map(() => (remoteReads++, value)),
+  getStorageDescendants: async () => ({}),
+  getChainSpecData: async () => ({}) as never,
+  destroy() {},
+}, { dir: ${JSON.stringify(join(dir, "cache"))}, logger });
+const outcomes: string[] = [];
+const outcome = (read: Promise<unknown>) => read.then(() => "ok", (error) => error.code);
+for (const key of ["0xaa", "0xbb", "0xaa"] as const) outcomes.push(await outcome(cached.getStorage(key)));
+outcomes.push(await outcome(cached.getStorageBatch(["0xcc", "0xbb"])));
+console.log(JSON.stringify({ outcomes, remoteReads, warnings: warnings.length }));
+`
+    );
+    const run = Bun.spawn(
+      ["sh", "-c", `ulimit -f 4; exec "${process.execPath}" "${script}"`],
+      { cwd: import.meta.dir, stdout: "pipe" }
+    );
+
+    expect(JSON.parse(await new Response(run.stdout).text())).toEqual({
+      outcomes: ["ok", "ok", "ok", "ok"],
+      remoteReads: 3,
+      warnings: 1,
+    });
+  });
+
+  test("writes nothing for a read that resolves after destroy", async () => {
+    const { source } = fakeSource("0x01");
+    const { getStorage } = source;
+    const released = Promise.withResolvers<void>();
+    source.getStorage = async (key) => {
+      await released.promise;
+      return getStorage(key);
+    };
+    const cached = cachedSource(source, { dir, logger });
+    await cached.getStorageBatch(["0xaa02"]);
+    const lateRead = cached.getStorage("0xaa01");
+    cached.destroy();
+    cached.destroy();
+    await Bun.sleep(0);
+
+    const openedAfterDestroy = join(dir, "opened-after-destroy");
+    const descriptor = openSync(openedAfterDestroy, "w");
+    released.resolve();
+    expect(hex(await lateRead)).toBe("0x01");
+    closeSync(descriptor);
+
+    expect(await readFile(openedAfterDestroy, "utf8")).toBe("");
   });
 
   test("keeps every result when many reads land at once", async () => {

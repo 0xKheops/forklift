@@ -60,6 +60,7 @@ Wraps a `Source` so remote reads survive restarts. Built for CI, where a cold fo
 - The file is read once, line by line, on the first read (after `block` resolves); later lines win. Lines that fail to parse are skipped, so a crash mid-write only loses that record. Each record is written as a newline, its JSON and a newline, so it starts on its own line even after another writer's torn append; replay skips the blank lines this leaves
 - Hits are served from memory without touching the inner source; `getStorageBatch` only asks the source for the missing keys
 - Each record is written with one synchronous append, so concurrent reads can't interleave lines and a record is on disk once its read resolves
+- A failed append (disk full, file size limit) logs one warning and stops writing to that file; reads keep working from memory and the inner source. `destroy()` stops writes before it closes the file, so a read that resolves later writes nothing, and it can be called more than once
 - `getKeysPage` is exposed only when the inner source has it; its errors (`KeysPageUnsupportedError`) pass through uncached
 - `block`, `getChainSpecData` and `archive` go to the inner source: a warm start still makes a handful of requests (block hash, header, body, chain spec)
 - Uses `node:fs`, so it runs under Bun and Node (the published CLI runs on Node). For that reason `src/index.ts` doesn't export it: the package entry is also the `browser` entry. The CLI imports it from `src/cached-source.ts`, and `src/index.test.ts` fails if the entry pulls in a Node built-in
