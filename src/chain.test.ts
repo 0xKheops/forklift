@@ -314,6 +314,16 @@ describe("chain.getStorage of storage item entries", () => {
     expect(readKeys.toSorted()).toEqual([smallPrefix, ...smallKeys]);
   });
 
+  test("knows every key of an empty item after the first read into it", async () => {
+    const { chain, calls, readKeys, hash } = await forkOf("supported");
+    const emptyPrefix: HexString = `0x${"dd".repeat(32)}`;
+
+    for (const key of [`${emptyPrefix}01`, `${emptyPrefix}02`] as const)
+      expect((await chain.getStorage(hash, key)).value).toBeNull();
+    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 1 });
+    expect(readKeys).toEqual([emptyPrefix]);
+  });
+
   test("loads small items whole from a batch read", async () => {
     const { chain, calls, readKeys, hash } = await forkOf("supported");
 

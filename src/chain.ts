@@ -496,8 +496,7 @@ export const createChain = (
     getKeysPage &&
     createSourceKeys(async (prefix, startKey, count) => {
       const keys = await getKeysPage(prefix, startKey, count);
-      const holdsWholePrefix =
-        startKey <= prefix && keys.length > 0 && keys.length < count;
+      const holdsWholePrefix = startKey <= prefix && keys.length < count;
       if (holdsWholePrefix) await loadWholePrefixValues(prefix, keys);
       return keys;
     });
