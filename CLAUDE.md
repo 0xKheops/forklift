@@ -46,6 +46,23 @@ interface Source {
 
 - `createRemoteSource(url, { atBlock? })` — connects to a polkadot-sdk node via WebSocket; `atBlock` can be a block number or hex hash
 - `createGenesisSource()` — creates chain from scratch with provided storage (TODO)
+- `cachedSource(source, { dir, logger? })` — wraps any source and keeps its reads on disk (see below)
+
+### Cached Source (`src/cached-source.ts`)
+
+Wraps a `Source` so remote reads survive restarts. Built for CI, where a cold fork of a big chain pays one remote round trip per storage read.
+
+- One append-only NDJSON file per resolved block hash: `<dir>/<blockHash>.ndjson`. The cache only makes sense for a fixed block, so callers pin `atBlock`; an unpinned fork starts a new file whenever finalized moves
+- Each line is one `CacheRecord`, values hex encoded:
+  - `{ type: "value", key, value | null }` — from `getStorage` and each key of `getStorageBatch`
+  - `{ type: "descendants", prefix, entries }` — from `getStorageDescendants`
+  - `{ type: "keysPage", prefix, startKey, count, keys }` — from `getKeysPage`
+- The file is read once, line by line, on the first read (after `block` resolves); later lines win. Lines that fail to parse are skipped, so a crash mid-write only loses that record. If the file ends mid-line, a newline is written before the next record
+- Hits are served from memory without touching the inner source; `getStorageBatch` only asks the source for the missing keys
+- Each record is written with one synchronous append, so concurrent reads can't interleave lines and a record is on disk once its read resolves
+- `getKeysPage` is exposed only when the inner source has it; its errors (`KeysPageUnsupportedError`) pass through uncached
+- `block`, `getChainSpecData` and `archive` go to the inner source: a warm start still makes a handful of requests (block hash, header, body, chain spec)
+- Uses `node:fs`, so it runs under Bun and Node (the published CLI runs on Node)
 
 ### Storage (`src/storage.ts`)
 
@@ -492,9 +509,11 @@ forklift <url> [options]
 | --------------------- | --------------------------------- | ---------------- |
 | `-b, --block <block>` | Block number or hash to fork from | latest finalized |
 | `-p, --port <port>`   | Port to listen on                 | `3000`           |
+| `--cache <dir>`       | Keep remote reads in `<dir>`      | no cache         |
 
 - Block option: numeric strings are parsed as block numbers, anything else treated as a hex hash
 - Starts a `createWsServer` on the given port and logs the listening address
+- `--cache` wraps the remote source with `cachedSource`; config files set it per chain with `cache: <dir>`
 - Registered as `bin.forklift` in `package.json`; install with `bun link`
 
 ## Dependencies
@@ -514,6 +533,7 @@ forklift <url> [options]
 - [x] `Source` interface defined
 - [x] `createRemoteSource` implemented using archive API
 - [ ] Genesis source
+- [x] `cachedSource` — on-disk cache of source reads per block hash (CLI `--cache`, config `cache`)
 - [x] `Storage` trie implementation
 - [x] `Chain` data structures and observables
 - [x] `Chain.changeBest`, `changeFinalized`, `setStorage`

@@ -51,6 +51,7 @@ Options:
 | `-b, --block <block>`     | Block number or block hash to fork from                       | latest finalized |
 | `-p, --port <port>`       | Preferred local WebSocket port                                | `3000`           |
 | `-c, --config <file>`     | Load a YAML config instead of using direct mode               |                  |
+| `--cache <dir>`           | Keep remote reads in `<dir>` across restarts                  | no cache         |
 | `-l, --log-level <level>` | Log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` | `info`           |
 
 Examples:
@@ -142,6 +143,7 @@ Each chain config supports the following fields:
 | `endpoint`      | `string \| string[]` | Remote WebSocket endpoint or endpoints to fork from |
 | `block`         | `number \| string`   | Optional block number or block hash to fork from    |
 | `port`          | `number`             | Preferred local WebSocket port                      |
+| `cache`         | `string`             | Directory that keeps remote reads across restarts   |
 | `parachainOf`   | `string`             | Name of the relay chain in a multi-chain config     |
 | `options`       | `object`             | Forklift runtime options                            |
 | `storage`       | `array`              | Storage overrides applied after startup             |
@@ -220,6 +222,49 @@ Creating a block can be a slow operation because the runtime asks for storage va
 `preloadBlocks` spins up a new fork in the background that doesn't affect the main one and simulates creating a new block as soon as any new tip is added to the original instance. This causes the storage entries that are likely to be requested on the next block to be loaded, greatly improving performance.
 
 It comes with the tradeoff that creating a block is resource-intensive, even when running in the background.
+
+### Cache
+
+Every storage read that misses the local state goes to the remote node. On a big chain, a cold fork can spend minutes on one runtime call and much longer on the first block. Setting `cache` (or `--cache <dir>`) writes each remote read to disk and serves it from there on the next start.
+
+```yaml
+endpoint: wss://rpc.polkadot.io
+block: 22000000
+cache: .forklift-cache
+```
+
+- reads are stored in one file per block hash, `<dir>/<blockHash>.ndjson`, so pin `block`: an unpinned fork starts a new file each time the finalized block moves
+- several chains can share one directory
+- the files only grow; delete the directory to start over
+- in CI, persist the directory between runs. With `actions/cache`, a saved key is never overwritten, so put the block and the run id in the key and restore with a `restore-keys` prefix that names the block; reads added by a run are then saved for the next one
+
+## Forking Bittensor
+
+Bittensor's storage maps are large and every remote read takes about 0.3 s, so a cold fork is slow. Pin a block and use a cache so you pay that cost once.
+
+- Use the archive endpoint `wss://archive.chain.opentensor.ai:443`. The public entrypoint (`entrypoint-finney.opentensor.ai`) rejects the archive methods forklift relies on.
+- Pin the block with `-b` / `block:`. Starting from the latest finalized block can fail because the archive node lags behind the finalized height, and the cache is only valid for one block.
+
+```sh
+forklift wss://archive.chain.opentensor.ai:443 -b 9639300 --cache .forklift-cache
+```
+
+Or with a config, [`config.bittensor.yaml`](./config.bittensor.yaml):
+
+```yaml
+endpoint: wss://archive.chain.opentensor.ai:443
+block: 9_639_300
+cache: .forklift-cache
+```
+
+Measured at block 9639300, listing the stakes of one coldkey (`StakeInfoRuntimeApi_get_stake_info_for_coldkey`):
+
+| Run                      | Remote requests | Time  |
+| ------------------------ | --------------- | ----- |
+| Cold (empty cache)       | 9,935           | 516 s |
+| Warm (restart, same dir) | 4               | 4 s   |
+
+The cold run left an 8.8 MB cache file with 9,931 records, which loads in well under a second. The warm run's requests are the block lookup itself (hash, header, body) and the method list.
 
 ## Storage Overrides
 
