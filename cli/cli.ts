@@ -1,10 +1,10 @@
 import { program } from "commander";
 import { createWsServer } from "../server/node";
-import { forklift, wsSource } from "../src";
-import { cachedSource } from "../src/cached-source";
+import { forklift } from "../src";
 import { loadConfig } from "./config.ts";
 import { log, logger } from "./log.ts";
 import { runFromConfig } from "./runFromConfig.ts";
+import { remoteSource } from "./source.ts";
 
 program
   .name("forklift")
@@ -13,6 +13,10 @@ program
   .option("-b, --block <block>", "block number or hash to fork from")
   .option("-p, --port <port>", "port to listen on", "3000")
   .option("--cache <dir>", "keep remote reads in <dir> across restarts")
+  .option(
+    "--prefetch <file>",
+    "list the storage reads in <file> and prefetch them at startup"
+  )
   .option(
     "-l, --log-level <level>",
     "log level (trace|debug|info|warn|error|fatal)",
@@ -26,6 +30,7 @@ program
         config?: string;
         port: string;
         cache?: string;
+        prefetch?: string;
         logLevel: string;
       }
     ) => {
@@ -34,6 +39,10 @@ program
       if (opts.config && opts.cache)
         log.warn(
           "--cache is ignored with --config: set `cache:` in the config file"
+        );
+      if (opts.config && opts.prefetch)
+        log.warn(
+          "--prefetch is ignored with --config: set `prefetch:` in the config file"
         );
 
       const config = opts.config ? await loadConfig(opts.config) : null;
@@ -53,10 +62,12 @@ program
 
       const port = parseInt(opts.port, 10);
 
-      const remote = wsSource(url, { atBlock, logger });
-      const source = opts.cache
-        ? cachedSource(remote, { dir: opts.cache, logger })
-        : remote;
+      const source = remoteSource(url, {
+        block: atBlock,
+        cache: opts.cache,
+        prefetch: opts.prefetch,
+        logger,
+      });
       const f = forklift(source, { logger });
       const server = await createWsServer(f, { port });
 
