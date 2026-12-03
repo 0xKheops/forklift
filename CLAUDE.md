@@ -255,13 +255,13 @@ interface TxPool {
 
 **Design decisions:**
 
-- Transactions are validated via `TaggedTransactionQueue_validate_transaction` against alive blocks (finalized + its descendants)
+- Transactions are validated via `TaggedTransactionQueue_validate_transaction` against alive blocks (finalized + its published descendants; a child still being built is picked up from its parent's pool once the chain publishes it)
 - Each block maintains its own tx pool (inherited from parent, minus included txs)
 - Pruned blocks' tx pools are cleared
 - `getTxsForBlock` awaits all pending validations, prunes invalid txs, then topologically sorts by `requires`/`provides` tags, with priority-based ordering within groups
 - `txAdded$` emits after a tx is added, allowing forklift to auto-build blocks
 - `txEvicted$` emits a tx once it is valid on no alive block and leaves the pool
-- `getProvidedTags(block)` waits for the block's pending validations and returns every tag its valid transactions provide
+- `getProvidedTags(block)` waits for the block's pending validations and returns every tag provided by the transactions `getTxsForBlock` would include (a transaction whose `requires` nothing provides is left out)
 - `validateTx` runs `TaggedTransactionQueue_validate_transaction` at one block without touching the pool; the legacy `author_*` methods use it to reject invalid extrinsics before `addTx`
 
 ### Pre-queries (`src/prequeries.ts`)
@@ -518,9 +518,9 @@ The pre-spec dialect that polkadot-js style clients (e.g. the Talisman extension
   - `chain_allHead`: current best, then every new block; `chain_newHead`: current best, then each best change; `chain_finalizedHead`: current finalized, then each finalized change (blocks finalized together with a descendant are skipped, like a real node)
   - `state_storage`: a snapshot of all keys at best, then only the keys whose value changed on each new best; a best block whose storage read fails is logged and skipped, and the next one is diffed against the last snapshot sent
   - `state_runtimeVersion`: current runtime, then each runtime change (compared by value)
-  - `author_extrinsicUpdate`: `"ready"` (also for a transaction still waiting on another one; forklift never sends `"future"`), `{ inBlock }`, `{ retracted }` when the block that included it is pruned, `{ finalized }` (then the subscription ends), or `"invalid"` (then the subscription ends) once the pool evicts the transaction and no live block includes it
-- `author_submitExtrinsic` and `author_submitAndWatchExtrinsic` validate at best first and fail without pooling: `1010 Invalid Transaction` for an invalid transaction, `1011 Unknown Transaction Validity` for an unknown validity, with `data` as a node writes it: the SDK's text for an invalid reason (`Stale` → `Transaction is outdated`), `Custom error: N` for an invalid custom code, and the variant name for an unknown reason (`CannotLookup`, `Custom(N)`)
-- `system_accountNextIndex` starts from the on-chain `AccountNonceApi_account_nonce` at best and advances while the best block's pool provides the tag `account ++ encode(nonce)` (the tag `CheckNonce` provides), so pooled transactions are counted like on a real node
+  - `author_extrinsicUpdate`: `"ready"` once the pool holds the transaction (also for a transaction still waiting on another one; forklift never sends `"future"`), `{ inBlock }`, `{ retracted }` when the block that included it is pruned (every retraction of one finality update comes before `"invalid"`), `{ finalized }` (then the subscription ends), or `"invalid"` (then the subscription ends) once the pool evicts the transaction and no live block includes it
+- `author_submitExtrinsic` and `author_submitAndWatchExtrinsic` reject anything but whole hex bytes with `-32602`, then validate at best and fail without pooling: `1010 Invalid Transaction` for an invalid transaction, `1011 Unknown Transaction Validity` for an unknown validity, with `data` as a node writes it: the SDK's text for an invalid reason (`Stale` → `Transaction is outdated`), `Custom error: N` for an invalid custom code, and the variant name for an unknown reason (`CannotLookup`, `Custom(N)`)
+- `system_accountNextIndex` starts from the on-chain `AccountNonceApi_account_nonce` at best and advances while the best block's ready transactions provide the tag `account ++ encode(nonce)` (the tag `CheckNonce` provides), so pooled transactions are counted like on a real node
 - Not implemented: `state_getKeys`, `state_getKeysPaged`, `system_version`
 
 ### chainSpec_v1 RPC (`src/rpc/chainSpec_v1.ts`)
