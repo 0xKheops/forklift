@@ -37,7 +37,8 @@ export interface Source {
    * Get the first `count` keys under `prefix` that sort strictly after
    * `startKey`, in ascending order, or all remaining keys if fewer exist.
    * Fewer than `count` keys means none remain after them.
-   * Rejects with `KeysPageUnsupportedError` when the remote can't list keys.
+   * Rejects with `KeysPageUnsupportedError` when the remote can't list keys;
+   * other failures reject with their own error.
    */
   getKeysPage?(
     prefix: HexString,
@@ -63,6 +64,8 @@ export interface Source {
     storageSubscription: SubstrateClient["archive"]["storageSubscription"];
   };
 }
+
+const METHOD_NOT_FOUND = -32601;
 
 export class KeysPageUnsupportedError extends Error {
   constructor(cause: unknown) {
@@ -209,7 +212,7 @@ export const wsSource = (
           [prefix, count, startKey, blockHash]
         );
       } catch (error) {
-        throw error instanceof RpcError
+        throw error instanceof RpcError && error.code === METHOD_NOT_FOUND
           ? new KeysPageUnsupportedError(error)
           : error;
       }
