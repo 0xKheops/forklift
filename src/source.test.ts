@@ -323,6 +323,50 @@ describe("wsSource.getStorageBatch", () => {
     ]);
   });
 
+  test("reads a key the bulk answer leaves out on its own", async () => {
+    const requests: string[] = [];
+    const remote = fakeRemote(
+      (method, subscription, params) => {
+        requests.push(method);
+        if (method === "state_queryStorageAt") {
+          const [, at] = params as [HexString[], HexString];
+          return { result: [{ block: at, changes: [["0xaa01", "0x01"]] }] };
+        }
+        return { result: subscription };
+      },
+      (method, [, items]) =>
+        method === "archive_v1_storage"
+          ? [
+              ...items.map(({ key }: { key: HexString }) => ({
+                event: "storage",
+                key,
+                value: "0x02",
+              })),
+              { event: "storageDone" },
+            ]
+          : []
+    );
+    const source = wsSource(`ws://localhost:${remote.port}`, {
+      atBlock: blockHash,
+      logger: pino({ level: "silent" }),
+    });
+    cleanups.push(() => {
+      source.destroy();
+      remote.stop(true);
+    });
+
+    const values = await source.getStorageBatch(["0xaa01", "0xaa02"]);
+
+    expect(values.map((value) => value && Binary.toHex(value))).toEqual([
+      "0x01",
+      "0x02",
+    ]);
+    expect(requests.filter((method) => method !== "rpc_methods")).toEqual([
+      "state_queryStorageAt",
+      "archive_v1_storage",
+    ]);
+  }, 2000);
+
   test("reads each key on its own when the remote answers single keys only", async () => {
     const remote = remoteAnsweringSingleKeyStorage({
       "0xaa01": "0x01",

@@ -175,8 +175,10 @@ export const wsSource = (
         )
       )
     );
-    return keys.map((key) => {
-      const value = values.get(key.toLowerCase());
+    return mapConcurrently(keys, STORAGE_READ_CONCURRENCY, async (key) => {
+      const answered = key.toLowerCase();
+      if (!values.has(answered)) return readValue(blockHash, key);
+      const value = values.get(answered);
       return value ? Binary.fromHex(value) : null;
     });
   };
