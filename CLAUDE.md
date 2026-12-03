@@ -61,7 +61,7 @@ interface StorageNode {
 
 - `createRoot()` — create empty trie
 - `insertValue(root, key, nibbles, value)` — returns new trie with value inserted
-- `deleteValue(root, key, nibbles)` — soft delete (sets value to null, doesn't remove node)
+- `deleteValue(root, key, nibbles)` — soft delete: leaves a `null` value at the key, creating the node when the key was never loaded, so later reads don't fall back to the source
 - `getNode(root, key, nibbles)` — traverse to node at key
 - `getDiff(base, initialRoot, other)` — compute storage diff between two tries
 - `getDescendantNodes(node, prefix, nibbles)` — get all nodes with values under a prefix

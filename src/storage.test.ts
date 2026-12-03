@@ -48,6 +48,15 @@ describe("deleteValue", () => {
     expect(keysWithValue(deleted)).toEqual(["0x1256"]);
   });
 
+  test("leaves a deleted marker for a key that was never loaded", () => {
+    const root = insert(createRoot(), "0x1234", "a");
+
+    const deleted = remove(root, "0xabcd");
+
+    expect(valueAt(root, "0xabcd")).toBeUndefined();
+    expect(valueAt(deleted, "0xabcd")).toBeNull();
+  });
+
   test("keeps the descendants of the deleted key", () => {
     const root = insert(insert(createRoot(), "0x12", "parent"), "0x1234", "a");
 

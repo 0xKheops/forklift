@@ -116,38 +116,11 @@ const createNodeValue = (
 export const deleteValue = (
   root: StorageNode,
   key: Uint8Array,
-  nibbles: number,
-  offset = 0
-): StorageNode => {
-  // if (offset === 0) console.log("delete", Binary.toHex(key), nibbles);
-
-  if (offset === nibbles)
-    return root.value
-      ? {
-          ...root,
-          // Soft delete to have it marked as removed, otherwise we'd go back to the source
-          value: null,
-          hash: getHash(root.children, null),
-        }
-      : root;
-  const nibble = getNibble(key, offset);
-  if (nibble == null) throw new Error("Key overflow");
-
-  const child = root.children[nibble];
-  if (!child) return root;
-
-  const newChild = deleteValue(child, key, nibbles, offset + 1);
-  if (newChild === child) return root;
-
-  const children = [...root.children];
-  children[nibble] = newChild;
-  return {
-    hash: getHash(children, root.value),
-    children,
-    value: root.value,
-    exhaustive: root.exhaustive,
-  };
-};
+  nibbles: number
+): StorageNode =>
+  getNode(root, key, nibbles)?.value === null
+    ? root
+    : insertValue(root, key, nibbles, null);
 
 export const getNode = (
   root: StorageNode,
