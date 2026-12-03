@@ -384,6 +384,19 @@ describe("chain.getNextKey", () => {
     ]);
   });
 
+  test.each(["supported", "unsupported", "absent"] as const)(
+    "starts at the prefix when the cursor sorts before it (key listing %s)",
+    async (keysPage) => {
+      const { chain, hash } = await forkOf(keysPage);
+
+      expect(await chain.getNextKey(hash, mapPrefix, "0x")).toBe(mapKeys[0]!);
+
+      chain.setStorage(hash, { [mapPrefix]: new Uint8Array([1]) });
+
+      expect(await chain.getNextKey(hash, mapPrefix, "0x")).toBe(mapPrefix);
+    }
+  );
+
   test("loads whole prefixes when the source can't list keys", async () => {
     const { chain, calls, hash } = await forkOf("unsupported");
     chain.setStorage(hash, { [mapKeys[0]!]: null });

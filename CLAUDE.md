@@ -139,7 +139,7 @@ interface Chain {
 - Newer blocks check both their own trie AND initialBlock's trie (for newly loaded data)
 - `setStorage` directly modifies a block's storageRoot (for staging changes); `null` values trigger soft-deletes
 - Loading descendants from the source never overwrites values already in `initialBlock.storageRoot`, so `setStorage` changes on the initial block survive
-- `getNextKey` walks keys lazily: when the prefix is exhaustive in the block's (or initial block's) trie it answers from the trie; otherwise it merges the next source key (skipping keys soft-deleted in the block) with the next key that has a value in the block's trie
+- `getNextKey` walks keys lazily: when the prefix is exhaustive in the block's (or initial block's) trie it answers from the trie; otherwise it merges the next source key (skipping keys soft-deleted in the block) with the next key that has a value in the block's trie. A `key` that sorts before `prefix` starts the walk at `prefix` itself
 - Source keys come from `getKeysPage`, cached per prefix in pages of `KEYS_PAGE_SIZE` (`src/source-keys.ts`), so walking a page costs one request. Sources without it, or whose remote rejects it (`KeysPageUnsupportedError`, logged once), load the whole prefix with `getStorageDescendants` instead
 - `Chain.newBlock` takes a `type` and a `CreateBlockParams` (parent, transactions, xcm, storage, disableOnIdle, unsafeBlockHeight); `storage` overrides are applied to the parent trie before block execution so the runtime sees them
 - `changeFinalized` validates the block is a descendant of current finalized, updates best if needed
