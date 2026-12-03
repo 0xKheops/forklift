@@ -21,6 +21,15 @@ type Validation = {
   priority: bigint;
 };
 type BlockTxPool = Map<Uint8Array, Promise<Validation>>;
+export type TxValidity = ResultPayload<
+  {
+    priority: bigint;
+    longevity: bigint;
+    provides: Array<Uint8Array>;
+    requires: Array<Uint8Array>;
+  },
+  {}
+>;
 
 /**
  * This tx pool is simplified: There's just one set of transactions, that get
@@ -28,6 +37,7 @@ type BlockTxPool = Map<Uint8Array, Promise<Validation>>;
  */
 export interface TxPool {
   addTx: (tx: Uint8Array) => Promise<void>;
+  validateTx: (block: Block, tx: Uint8Array) => Promise<TxValidity>;
   getTxsForBlock: (block: Block) => Promise<Uint8Array[]>;
   destroy: () => void;
 
@@ -51,17 +61,7 @@ export const createTxPool = (
   const validateTx = async (
     block: Block,
     tx: Uint8Array
-  ): Promise<
-    ResultPayload<
-      {
-        priority: bigint;
-        longevity: bigint;
-        provides: Array<Uint8Array>;
-        requires: Array<Uint8Array>;
-      },
-      {}
-    >
-  > => {
+  ): Promise<TxValidity> => {
     const codec = await getCallCodec(
       block,
       "TaggedTransactionQueue",
@@ -207,6 +207,7 @@ export const createTxPool = (
 
       txAdded$.next();
     },
+    validateTx,
     getTxsForBlock: async (block) => {
       const blockTxPool = blocksTxPool[block.hash];
       if (!blockTxPool) return [];
