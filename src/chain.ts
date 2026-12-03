@@ -425,14 +425,18 @@ export const createChain = (
     prefix: HexString,
     after: HexString
   ): HexString | null => {
-    if (after < prefix) {
-      const binPrefix = Binary.fromHex(prefix);
-      if (getNode(root, binPrefix, binPrefix.length * 2)?.value) return prefix;
-      return nextKeyWithValue(root, prefix, prefix);
-    }
-    const next = getNextKeyWithValue(root, Binary.fromHex(after));
-    const nextHex = next && Binary.toHex(next);
-    return nextHex?.startsWith(prefix) ? nextHex : null;
+    const binPrefix = Binary.fromHex(prefix);
+    const prefixNode = getNode(root, binPrefix, binPrefix.length * 2);
+    if (!prefixNode || (after > prefix && !after.startsWith(prefix)))
+      return null;
+    if (after < prefix && prefixNode.value) return prefix;
+    const next = getNextKeyWithValue(
+      prefixNode,
+      Binary.fromHex(after < prefix ? prefix : after),
+      binPrefix,
+      binPrefix.length * 2
+    );
+    return next && Binary.toHex(next);
   };
 
   const getKeysPage = source.getKeysPage?.bind(source);

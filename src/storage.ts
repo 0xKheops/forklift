@@ -316,7 +316,7 @@ const firstChildKeyWithValue = (
 export const getNextKeyWithValue = (
   root: StorageNode,
   after: Uint8Array,
-  path = new Uint8Array(),
+  path: Uint8Array = new Uint8Array(),
   nibbles = 0
 ): Uint8Array | null => {
   const nibble = getNibble(after, nibbles);

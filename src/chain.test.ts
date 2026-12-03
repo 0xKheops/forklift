@@ -15,6 +15,9 @@ const mapKey = (i: number): HexString =>
 const mapKeys = Array.from({ length: KEYS_PAGE_SIZE + 5 }, (_, i) =>
   mapKey(i * 2)
 );
+const adjacentPrefix: HexString = `0x${"aa".repeat(31)}ab`;
+const hashedKey = (prefix: HexString, i: number): HexString =>
+  `${prefix}${new Bun.CryptoHasher("sha256").update(`${i}`).digest("hex").slice(0, 48)}`;
 const smallPrefix: HexString = `0x${"cc".repeat(32)}`;
 const smallKeys = [1, 2, 3].map((i): HexString => `${smallPrefix}0${i}`);
 
@@ -407,6 +410,24 @@ describe("chain.getNextKey", () => {
     expect(await chain.getNextKey(hash, mapPrefix, mapPrefix)).toBe(blockKey);
     expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 0 });
   });
+
+  test("walks in a time independent of absent reads under the next storage item", async () => {
+    const timedWalk = async (absentReads: number) => {
+      const { chain, hash } = await forkOf("supported");
+      await chain.getStorageBatch(
+        hash,
+        Array.from({ length: absentReads }, (_, i) =>
+          hashedKey(adjacentPrefix, i)
+        )
+      );
+      const start = performance.now();
+      expect(await walk(chain, hash, mapPrefix)).toEqual(mapKeys);
+      return performance.now() - start;
+    };
+
+    const withFewAbsentReads = await timedWalk(30);
+    expect(await timedWalk(300)).toBeLessThan(withFewAbsentReads * 3);
+  }, 30_000);
 
   test("reads a prefix that fits one key page in one value request", async () => {
     const { chain, calls, hash } = await forkOf("supported");

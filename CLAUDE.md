@@ -68,7 +68,7 @@ interface StorageNode {
 - `getNode(root, key, nibbles)` — traverse to node at key
 - `getDiff(base, initialRoot, other)` — compute storage diff between two tries
 - `getDescendantNodes(node, prefix, nibbles)` — get all nodes with values under a prefix
-- `getNextKeyWithValue(root, after)` — smallest key with a value that sorts after `after`
+- `getNextKeyWithValue(node, after, path?, nibbles?)` — smallest key with a value under `node` (the node at `path`, `nibbles` deep) that sorts after `after`; the chain passes the prefix node so keys outside the prefix are never scanned
 - `forEachDescendant(root, cb)` — iterate all descendant nodes (used for marking exhaustive)
 
 **Design decisions:**
