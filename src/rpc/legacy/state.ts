@@ -92,8 +92,15 @@ export const storage$ = ([requested]: [HexString[]], ctx: ServerContext) => {
   if (!keys.length)
     throw new RpcError(-32602, "state_subscribeStorage requires storage keys");
 
+  const log = ctx.chain.logger.child({ module: "legacy-rpc" });
   return ctx.chain.best$.pipe(
-    concatMap((hash) => readChangeSet(ctx, keys, hash)),
+    concatMap((hash) =>
+      readChangeSet(ctx, keys, hash).catch((error) => {
+        log.error({ hash, error }, "state_subscribeStorage read failed");
+        return null;
+      })
+    ),
+    filter((changeSet) => changeSet !== null),
     startWith(null),
     pairwise(),
     map(([previous, current]) => changedEntries(previous, current!)),

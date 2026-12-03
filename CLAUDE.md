@@ -512,7 +512,7 @@ The pre-spec dialect that polkadot-js style clients (e.g. the Talisman extension
 - `method.ts` — `legacyMethod(handler)` reads positional params and turns a thrown `RpcError` into a JSON-RPC error (`-32603` for anything else)
 - `subscriptions.ts` — one table maps each subscribe method to its notification method, unsubscribe method and update stream. Unsubscribe methods: `chain_unsubscribeAllHeads`, `chain_unsubscribeNewHeads`, `chain_unsubscribeFinalizedHeads`, `state_unsubscribeStorage`, `state_unsubscribeRuntimeVersion`, `author_unwatchExtrinsic`. Subscriptions live in `con.context.legacy_subs`, end on `disconnect$`, and an unsubscribe only matches its own kind (`true`/`false` like a real node)
   - `chain_allHead`: current best, then every new block; `chain_newHead`: current best, then each best change; `chain_finalizedHead`: current finalized, then each finalized change (blocks finalized together with a descendant are skipped, like a real node)
-  - `state_storage`: a snapshot of all keys at best, then only the keys whose value changed on each new best
+  - `state_storage`: a snapshot of all keys at best, then only the keys whose value changed on each new best; a best block whose storage read fails is logged and skipped, and the next one is diffed against the last snapshot sent
   - `state_runtimeVersion`: current runtime, then each runtime change (compared by value)
   - `author_extrinsicUpdate`: `"ready"`, `{ inBlock }`, `{ retracted }` when that block is pruned, `{ finalized }` (then the subscription ends)
 - `author_submitExtrinsic` and `author_submitAndWatchExtrinsic` validate at best first and fail with `1010 Invalid Transaction` (reason in `data`) without pooling

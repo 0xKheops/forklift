@@ -720,6 +720,33 @@ describe("legacy subscriptions", () => {
     ]);
   });
 
+  test("state_subscribeStorage skips a head it cannot read and diffs the next one against the last snapshot", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const sub = await rpc.request("state_subscribeStorage", [[OTHER_KEY]]);
+    await settle(() => rpc.notifications(sub).length === 1);
+
+    const readStorage = world.chain.getStorageBatch;
+    world.chain.getStorageBatch = async () => {
+      throw new Error("upstream socket reset");
+    };
+    const unreadable = world.addBlock(world.forkBase.hash, {
+      values: { [OTHER_KEY]: "0xbb" },
+    });
+    world.setBest(unreadable);
+    await Bun.sleep(5);
+    world.chain.getStorageBatch = readStorage;
+    const next = world.addBlock(unreadable);
+    world.setBest(next);
+    await settle(() => rpc.notifications(sub).length === 2);
+
+    expect(rpc.notifications(sub).map(({ result }) => result)).toEqual([
+      { block: world.forkBase.hash, changes: [[OTHER_KEY, "0xaa"]] },
+      { block: next, changes: [[OTHER_KEY, "0xbb"]] },
+    ]);
+    expect(await rpc.request("state_unsubscribeStorage", [sub])).toBe(true);
+  });
+
   test("state_subscribeStorage without keys is rejected", async () => {
     const world = createWorld();
     const rpc = connect(world.provider);
