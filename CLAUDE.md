@@ -36,6 +36,7 @@ interface Source {
 
 - `block` is a Promise (resolved asynchronously at init time) containing hash, header, and body
 - `getKeysPage` is optional; `wsSource` implements it with `state_getKeysPaged` and rejects with `KeysPageUnsupportedError` only when the remote answers "method not found" (JSON-RPC `-32601`); other errors reach the caller and paging stays on
+- `wsSource.getStorageBatch` sends one single-key `archive_v1_storage` request per key, 64 at a time, keeping the order of `keys`: some archive nodes (Bittensor) never finish a storage request that asks for several keys
 - Returns `Uint8Array` not hex strings — binary-first
 - `destroy()` disconnects the underlying client
 - No `getCode()` — runtime code is just storage at key `:code` (`0x3a636f6465`)

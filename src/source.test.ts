@@ -16,7 +16,12 @@ const header = Binary.toHex(
   })
 );
 
-const remoteFailingKeysPaged = (error: { code: number; message: string }) => {
+type Reply = { result: unknown } | { error: { code: number; message: string } };
+
+const fakeRemote = (
+  reply: (method: string, subscription: string) => Reply,
+  notify: (method: string, params: any[]) => unknown[] = () => []
+) => {
   const results: Record<string, unknown> = {
     rpc_methods: {
       methods: [
@@ -35,18 +40,51 @@ const remoteFailingKeysPaged = (error: { code: number; message: string }) => {
       server.upgrade(request) ? undefined : new Response(null, { status: 400 }),
     websocket: {
       message(socket, message) {
-        const { id, method } = JSON.parse(String(message));
+        const { id, method, params } = JSON.parse(String(message));
         socket.send(
-          JSON.stringify(
-            method === "state_getKeysPaged"
-              ? { jsonrpc: "2.0", id, error }
-              : { jsonrpc: "2.0", id, result: results[method] }
-          )
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            ...(method in results
+              ? { result: results[method] }
+              : reply(method, `${id}`)),
+          })
         );
+        for (const result of notify(method, params))
+          socket.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: `${method}Event`,
+              params: { subscription: `${id}`, result },
+            })
+          );
       },
     },
   });
 };
+
+const remoteFailingKeysPaged = (error: { code: number; message: string }) =>
+  fakeRemote(() => ({ error }));
+
+const remoteAnsweringSingleKeyStorage = (
+  values: Record<HexString, HexString>
+) =>
+  fakeRemote(
+    (_, subscription) => ({ result: subscription }),
+    (method, [, items]) =>
+      method === "archive_v1_storage" && items.length === 1
+        ? [
+            ...items
+              .filter(({ key }: { key: HexString }) => key in values)
+              .map(({ key }: { key: HexString }) => ({
+                event: "storage",
+                key,
+                value: values[key],
+              })),
+            { event: "storageDone" },
+          ]
+        : []
+  );
 
 describe("wsSource.getKeysPage", () => {
   const cleanups: Array<() => void> = [];
@@ -89,4 +127,28 @@ describe("wsSource.getKeysPage", () => {
     expect(error).toBeInstanceOf(RpcError);
     expect(error).not.toBeInstanceOf(KeysPageUnsupportedError);
   });
+});
+
+describe("wsSource.getStorageBatch", () => {
+  const cleanups: Array<() => void> = [];
+  afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()));
+
+  test("reads each key on its own when the remote answers single keys only", async () => {
+    const remote = remoteAnsweringSingleKeyStorage({
+      "0xaa01": "0x01",
+      "0xaa03": "0x03",
+    });
+    const source = wsSource(`ws://localhost:${remote.port}`, {
+      atBlock: blockHash,
+      logger: pino({ level: "silent" }),
+    });
+    cleanups.push(() => {
+      source.destroy();
+      remote.stop(true);
+    });
+
+    expect(
+      await source.getStorageBatch(["0xaa03", "0xaa02", "0xaa01"])
+    ).toEqual([new Uint8Array([3]), null, new Uint8Array([1])]);
+  }, 2000);
 });

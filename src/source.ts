@@ -74,6 +74,27 @@ export class KeysPageUnsupportedError extends Error {
   }
 }
 
+const STORAGE_READ_CONCURRENCY = 64;
+
+const mapConcurrently = async <T, R>(
+  items: T[],
+  concurrency: number,
+  map: (item: T) => Promise<R>
+): Promise<R[]> => {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const work = async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      results[index] = await map(items[index]!);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, work)
+  );
+  return results;
+};
+
 export const wsSource = (
   url: string | string[],
   options: {
@@ -104,6 +125,10 @@ export const wsSource = (
     })
   );
   const archive = substrateClient.archive;
+  const readValue = async (blockHash: HexString, key: HexString) => {
+    const value = await archive.storage(blockHash, "value", key, null);
+    return value ? Binary.fromHex(value) : null;
+  };
 
   const block = new Promise<{
     blockHash: HexString;
@@ -157,34 +182,14 @@ export const wsSource = (
 
     async getStorage(key: HexString): Promise<Uint8Array | null> {
       const { blockHash } = await block;
-      // console.log("--" + key);
-      const value = await archive.storage(blockHash, "value", key, null);
-      return value ? Binary.fromHex(value) : null;
+      return readValue(blockHash, key);
     },
 
     async getStorageBatch(keys: HexString[]): Promise<(Uint8Array | null)[]> {
       const { blockHash } = await block;
-      return new Promise((resolve, reject) => {
-        const results = new Map<string, Uint8Array | null>();
-        const inputs = keys.map((key) => ({ key, type: "value" as const }));
-
-        const unsub = archive.storageSubscription(
-          blockHash,
-          inputs,
-          null,
-          (item) => {
-            results.set(
-              item.key,
-              item.value ? Binary.fromHex(item.value) : null
-            );
-          },
-          reject,
-          () => {
-            resolve(keys.map((key) => results.get(key) ?? null));
-            unsub();
-          }
-        );
-      });
+      return mapConcurrently(keys, STORAGE_READ_CONCURRENCY, (key) =>
+        readValue(blockHash, key)
+      );
     },
 
     async getStorageDescendants(
