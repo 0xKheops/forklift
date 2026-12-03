@@ -137,6 +137,18 @@ describe("cachedSource", () => {
     expect(requests).toEqual([]);
   });
 
+  test("skips lines that hold JSON but not a record", async () => {
+    await writeFile(
+      join(dir, "0x01.ndjson"),
+      ["null", "42", "[]", '"text"', "{}"].join("\n")
+    );
+    const { source, requests } = fakeSource("0x01");
+    const cached = cachedSource(source, { dir, logger });
+
+    expect(hex(await cached.getStorage("0xaa01"))).toBe("0x01");
+    expect(requests).toEqual(["value 0xaa01"]);
+  });
+
   test("keeps a record appended after another writer left a torn line", async () => {
     const first = cachedSource(fakeSource("0x01").source, { dir, logger });
     await first.getStorage("0xaa01");

@@ -57,7 +57,7 @@ Wraps a `Source` so remote reads survive restarts. Built for CI, where a cold fo
   - `{ type: "value", key, value | null }` — from `getStorage` and each key of `getStorageBatch`
   - `{ type: "descendants", prefix, entries }` — from `getStorageDescendants`
   - `{ type: "keysPage", prefix, startKey, count, keys }` — from `getKeysPage`
-- The file is read once, line by line, on the first read (after `block` resolves); later lines win. Lines that fail to parse are skipped, so a crash mid-write only loses that record. Each record is written as a newline, its JSON and a newline, so it starts on its own line even after another writer's torn append; replay skips the blank lines this leaves
+- The file is read once, line by line, on the first read (after `block` resolves); later lines win. Lines that fail to parse, or parse to something other than a record object, are skipped, so a crash mid-write only loses that record. Each record is written as a newline, its JSON and a newline, so it starts on its own line even after another writer's torn append; replay skips the blank lines this leaves
 - Hits are served from memory without touching the inner source; `getStorageBatch` only asks the source for the missing keys
 - Each record is written with one synchronous append, so concurrent reads can't interleave lines and a record is on disk once its read resolves
 - A failed append (disk full, file size limit) logs one warning and stops writing to that file; reads keep working from memory and the inner source. `destroy()` stops writes before it closes the file, so a read that resolves later writes nothing, and it can be called more than once

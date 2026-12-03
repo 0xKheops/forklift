@@ -46,16 +46,25 @@ const addRecord = (contents: CacheContents, record: CacheRecord) => {
   }
 };
 
+const parseRecord = (line: string) => {
+  try {
+    const parsed: unknown = JSON.parse(line);
+    return typeof parsed === "object" && parsed !== null && "type" in parsed
+      ? (parsed as CacheRecord)
+      : null;
+  } catch {
+    return null;
+  }
+};
+
 const readRecords = async function* (path: string) {
   const lines = createInterface({
     input: createReadStream(path),
     crlfDelay: Infinity,
   });
   for await (const line of lines) {
-    if (!line) continue;
-    try {
-      yield JSON.parse(line) as CacheRecord;
-    } catch {}
+    const record = line && parseRecord(line);
+    if (record) yield record;
   }
 };
 
