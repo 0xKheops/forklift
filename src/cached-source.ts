@@ -1,11 +1,9 @@
-import { appendFileSync, closeSync, createReadStream, openSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import type { Logger } from "pino";
 import { Binary, type HexString } from "polkadot-api";
 import { mapObject } from "polkadot-api/utils";
 import { createLogger } from "./logger";
+import { isHex, openRecordFile } from "./record-file";
 import type { Source } from "./source";
 
 type CacheRecord =
@@ -46,9 +44,6 @@ const addRecord = (contents: CacheContents, record: CacheRecord) => {
   }
 };
 
-const isHex = (value: unknown): value is HexString =>
-  typeof value === "string" && /^0x([0-9a-f]{2})*$/i.test(value);
-
 const isHexRecord = (value: unknown) =>
   typeof value === "object" &&
   value !== null &&
@@ -76,75 +71,27 @@ const isCacheRecord = (record: unknown): record is CacheRecord => {
   }
 };
 
-const parseRecord = (line: string) => {
-  try {
-    const parsed: unknown = JSON.parse(line);
-    return isCacheRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-};
-
-const readRecords = async function* (path: string) {
-  const lines = createInterface({
-    input: createReadStream(path),
-    crlfDelay: Infinity,
+const openCacheFile = async (path: string, log: Logger) => {
+  const file = await openRecordFile(path, {
+    name: "source cache",
+    isRecord: isCacheRecord,
+    log,
   });
-  for await (const line of lines) {
-    const record = line && parseRecord(line);
-    if (record) yield record;
-  }
-};
-
-const isMissingFile = (error: unknown) =>
-  (error as NodeJS.ErrnoException).code === "ENOENT";
-
-const openCacheFile = async (dir: string, path: string, log: Logger) => {
   const contents: CacheContents = {
     values: new Map(),
     descendants: new Map(),
     keysPages: new Map(),
   };
-
-  let loaded = 0;
-  try {
-    for await (const record of readRecords(path)) {
-      addRecord(contents, record);
-      loaded++;
-    }
-  } catch (error) {
-    if (!isMissingFile(error))
-      log.warn({ path, error }, "could not read the source cache");
-  }
-
-  let file: number | undefined;
-  try {
-    await mkdir(dir, { recursive: true });
-    file = openSync(path, "a");
-  } catch (error) {
-    log.warn({ path, error }, "not writing the source cache");
-  }
-
-  const stopWriting = () => {
-    const openFile = file;
-    file = undefined;
-    if (openFile !== undefined) closeSync(openFile);
-  };
+  file.records.forEach((record) => addRecord(contents, record));
 
   return {
     contents,
-    loaded,
+    loaded: file.records.length,
     append(record: CacheRecord) {
       addRecord(contents, record);
-      if (file === undefined) return;
-      try {
-        appendFileSync(file, `\n${JSON.stringify(record)}\n`);
-      } catch (error) {
-        log.warn({ path, error }, "stopped writing the source cache");
-        stopWriting();
-      }
+      file.append(record);
     },
-    close: stopWriting,
+    close: file.close,
   };
 };
 
@@ -163,7 +110,7 @@ export const cachedSource = (
   const getCache = () =>
     (cacheFile ??= source.block.then(async ({ blockHash }) => {
       const path = join(options.dir, `${blockHash}.ndjson`);
-      const cache = await openCacheFile(options.dir, path, log);
+      const cache = await openCacheFile(path, log);
       log.info({ path, records: cache.loaded }, "loaded source cache");
       return cache;
     }));

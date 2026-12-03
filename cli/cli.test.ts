@@ -50,3 +50,20 @@ test("warns that --cache is ignored when a config file is given", async () => {
     "--cache is ignored with --config: set `cache:` in the config file",
   ]);
 }, 10_000);
+
+test("warns that --prefetch is ignored when a config file is given", async () => {
+  const config = join(dir, "forklift.yml");
+  await writeFile(config, "endpoint: ws://127.0.0.1:9\nblock: 1\n");
+
+  const logs = await logsUntilForking([
+    "--config",
+    config,
+    "--prefetch",
+    join(dir, "reads.ndjson"),
+  ]);
+
+  const warnings = logs.filter(({ level }) => level === 40);
+  expect(warnings.map(({ msg }) => msg)).toEqual([
+    "--prefetch is ignored with --config: set `prefetch:` in the config file",
+  ]);
+}, 10_000);

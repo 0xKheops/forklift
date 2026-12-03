@@ -37,6 +37,7 @@ export type ParsedChainConfig = {
   block?: number | string;
   port?: number;
   cache?: string;
+  prefetch?: string;
   parachainOf?: string; // chain name of the relay chain this parachain belongs to
   options?: {
     disableOnIdle?: boolean;
@@ -208,6 +209,9 @@ function parseChainConfig(raw: unknown, name: string): ParsedChainConfig {
   if (r.cache !== undefined && typeof r.cache !== "string")
     throw new Error(`Chain "${name}": "cache" must be a directory path`);
 
+  if (r.prefetch !== undefined && typeof r.prefetch !== "string")
+    throw new Error(`Chain "${name}": "prefetch" must be a file path`);
+
   if (r.parachainOf !== undefined && typeof r.parachainOf !== "string")
     throw new Error(`Chain "${name}": "parachainOf" must be a string`);
 
@@ -216,6 +220,7 @@ function parseChainConfig(raw: unknown, name: string): ParsedChainConfig {
     block: parseNumber(r.block) ?? (r.block as number | string | undefined),
     port: parsedPort ?? undefined,
     ...(r.cache !== undefined && { cache: r.cache as string }),
+    ...(r.prefetch !== undefined && { prefetch: r.prefetch as string }),
     ...(r.parachainOf !== undefined && {
       parachainOf: r.parachainOf as string,
     }),

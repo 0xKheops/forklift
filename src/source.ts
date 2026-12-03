@@ -14,6 +14,7 @@ import { firstValueFrom } from "rxjs";
 import type { Chain } from "./chain";
 import type { Forklift } from "./forklift";
 import { createLogger } from "./logger";
+import { chunk, limitConcurrency, mapConcurrently } from "./map-concurrently";
 
 export interface Source {
   block: Promise<{
@@ -66,6 +67,26 @@ export interface Source {
 }
 
 const METHOD_NOT_FOUND = -32601;
+const RATE_LIMITED = new Set([-32004, -32999]);
+const RATE_LIMIT_RETRIES = 10;
+const FIRST_RETRY_AFTER_MS = 500;
+const MAX_RETRY_AFTER_MS = 8_000;
+
+const isRpcError = (error: unknown, code: number): error is RpcError =>
+  error instanceof RpcError && error.code === code;
+
+const requestedRetryAfterMs = (error: RpcError) => {
+  const requested = (error.data as { retry_after_ms?: unknown } | undefined)
+    ?.retry_after_ms;
+  return typeof requested === "number" &&
+    Number.isFinite(requested) &&
+    requested >= 0
+    ? requested
+    : undefined;
+};
+
+const isRateLimited = (error: unknown): error is RpcError =>
+  error instanceof RpcError && RATE_LIMITED.has(error.code);
 
 export class KeysPageUnsupportedError extends Error {
   constructor(cause: unknown) {
@@ -75,25 +96,10 @@ export class KeysPageUnsupportedError extends Error {
 }
 
 const STORAGE_READ_CONCURRENCY = 64;
+const BULK_READ_SIZE = 200;
+const BULK_READ_CONCURRENCY = 16;
 
-const mapConcurrently = async <T, R>(
-  items: T[],
-  concurrency: number,
-  map: (item: T) => Promise<R>
-): Promise<R[]> => {
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const work = async () => {
-    while (nextIndex < items.length) {
-      const index = nextIndex++;
-      results[index] = await map(items[index]!);
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, items.length) }, work)
-  );
-  return results;
-};
+type StorageChangeSet = { changes: [HexString, HexString | null][] };
 
 export const wsSource = (
   url: string | string[],
@@ -125,10 +131,82 @@ export const wsSource = (
     })
   );
   const archive = substrateClient.archive;
+
+  const request = async <T>(method: string, params: unknown[]): Promise<T> => {
+    for (let retries = 0; ; retries++) {
+      try {
+        return await substrateClient.request<T>(method, params);
+      } catch (error) {
+        if (!isRateLimited(error) || retries >= RATE_LIMIT_RETRIES) throw error;
+        const retryAfterMs = Math.min(
+          requestedRetryAfterMs(error) ?? FIRST_RETRY_AFTER_MS * 2 ** retries,
+          MAX_RETRY_AFTER_MS
+        );
+        log.debug({ method, retryAfterMs }, "rate limited, retrying");
+        await new Promise((resolve) => setTimeout(resolve, retryAfterMs));
+      }
+    }
+  };
+
+  const hasArchiveStorage = async () =>
+    (await request<{ methods: string[] }>("rpc_methods", [])).methods.includes(
+      "archive_v1_storage"
+    );
+
   const readValue = async (blockHash: HexString, key: HexString) => {
-    const value = await archive.storage(blockHash, "value", key, null);
+    const value = (await hasArchiveStorage())
+      ? await archive.storage(blockHash, "value", key, null)
+      : await request<HexString | null>("state_getStorage", [key, blockHash]);
     return value ? Binary.fromHex(value) : null;
   };
+
+  const inBatchReadTurn = limitConcurrency(STORAGE_READ_CONCURRENCY);
+  const readValuesInTurn = (blockHash: HexString, keys: HexString[]) => {
+    let failure: unknown;
+    return Promise.all(
+      keys.map((key) =>
+        inBatchReadTurn(async () => {
+          if (failure) throw failure;
+          try {
+            return await readValue(blockHash, key);
+          } catch (error) {
+            failure ??= error;
+            throw error;
+          }
+        })
+      )
+    );
+  };
+
+  const readValuesInBulk = async (blockHash: HexString, keys: HexString[]) => {
+    const changeSets = await mapConcurrently(
+      chunk(keys, BULK_READ_SIZE),
+      BULK_READ_CONCURRENCY,
+      (keys) =>
+        request<StorageChangeSet[]>("state_queryStorageAt", [keys, blockHash])
+    );
+    const values = new Map(
+      changeSets.flatMap((changeSet) =>
+        (changeSet[0]?.changes ?? []).map(
+          ([key, value]) => [key.toLowerCase(), value] as const
+        )
+      )
+    );
+    const omitted = [
+      ...new Set(keys.filter((key) => !values.has(key.toLowerCase()))),
+    ];
+    const omittedValues = await readValuesInTurn(blockHash, omitted);
+    const readOnTheirOwn = new Map(
+      omitted.map((key, i) => [key, omittedValues[i]!])
+    );
+    return keys.map((key) => {
+      const answered = key.toLowerCase();
+      if (!values.has(answered)) return readOnTheirOwn.get(key)!;
+      const value = values.get(answered);
+      return value ? Binary.fromHex(value) : null;
+    });
+  };
+  let readsInBulk = true;
 
   const block = new Promise<{
     blockHash: HexString;
@@ -187,9 +265,16 @@ export const wsSource = (
 
     async getStorageBatch(keys: HexString[]): Promise<(Uint8Array | null)[]> {
       const { blockHash } = await block;
-      return mapConcurrently(keys, STORAGE_READ_CONCURRENCY, (key) =>
-        readValue(blockHash, key)
-      );
+      if (readsInBulk) {
+        try {
+          return await readValuesInBulk(blockHash, keys);
+        } catch (error) {
+          if (!isRpcError(error, METHOD_NOT_FOUND)) throw error;
+          log.info("the remote can't read values in bulk, reading each key");
+          readsInBulk = false;
+        }
+      }
+      return readValuesInTurn(blockHash, keys);
     },
 
     async getStorageDescendants(
@@ -212,12 +297,14 @@ export const wsSource = (
     async getKeysPage(prefix, startKey, count) {
       const { blockHash } = await block;
       try {
-        return await substrateClient.request<HexString[]>(
-          "state_getKeysPaged",
-          [prefix, count, startKey, blockHash]
-        );
+        return await request<HexString[]>("state_getKeysPaged", [
+          prefix,
+          count,
+          startKey,
+          blockHash,
+        ]);
       } catch (error) {
-        throw error instanceof RpcError && error.code === METHOD_NOT_FOUND
+        throw isRpcError(error, METHOD_NOT_FOUND)
           ? new KeysPageUnsupportedError(error)
           : error;
       }

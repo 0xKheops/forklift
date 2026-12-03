@@ -36,7 +36,9 @@ interface Source {
 
 - `block` is a Promise (resolved asynchronously at init time) containing hash, header, and body
 - `getKeysPage` is optional; `wsSource` implements it with `state_getKeysPaged` and rejects with `KeysPageUnsupportedError` only when the remote answers "method not found" (JSON-RPC `-32601`); other errors reach the caller and paging stays on. `forkliftSource` implements it with the parent fork's `chain.getNextKey`, so a fork of a fork pages keys instead of loading whole prefixes
-- `wsSource.getStorageBatch` sends one single-key `archive_v1_storage` request per key, 64 at a time, keeping the order of `keys`: some archive nodes (Bittensor) never finish a storage request that asks for several keys
+- `wsSource.getStorageBatch` reads values in bulk with `state_queryStorageAt`, 200 keys per request, 16 requests at a time, keeping the order of `keys`. Answers are matched to keys in lowercase, so keys given in any hex case read the same; a key the answer leaves out is read on its own. A remote that answers "method not found" gets one single-key request per key from then on, at most 64 in flight across all batches; once one of a batch's reads fails, its reads still queued aren't sent (`archive_v1_storage`, or `state_getStorage` on a remote without archive methods): some archive nodes (Bittensor) never finish a storage request that asks for several keys
+- Requests `wsSource` sends itself (`state_getKeysPaged`, `state_queryStorageAt`, `state_getStorage`) retry on the rate limit errors `-32004` (Bittensor archive) and `-32999` (a node started with `--rpc-rate-limit`) after the `data.retry_after_ms` the remote asks for when it is a non-negative number, or else after 0.5 s doubling, never more than 8 s, up to 10 times (about a minute), then fail
+- A remote without the `archive_v1_*` methods (a pruned node) works through `@polkadot-api/ws-middleware`, which answers the archive calls with legacy ones (`chain_getBlockHash`, `chain_getHeader`, `chain_getBlock`, `state_call`). Single values skip it: on every read `wsSource` checks `rpc_methods`, which the middleware answers for the current connection without asking the remote, and reads them with `state_getStorage` itself when `archive_v1_storage` is missing, so rate limited reads are retried. Such a node discards state older than its pruning window, so the fork's block must stay inside it for the whole run
 - Returns `Uint8Array` not hex strings — binary-first
 - `destroy()` disconnects the underlying client
 - No `getCode()` — runtime code is just storage at key `:code` (`0x3a636f6465`)
@@ -47,6 +49,7 @@ interface Source {
 - `createRemoteSource(url, { atBlock? })` — connects to a polkadot-sdk node via WebSocket; `atBlock` can be a block number or hex hash
 - `createGenesisSource()` — creates chain from scratch with provided storage (TODO)
 - `cachedSource(source, { dir, logger? })` — wraps any source and keeps its reads on disk (see below)
+- `prefetchedSource(source, { file, logger? })` — wraps any source and prefetches, at startup, the reads earlier runs listed (see below)
 
 ### Cached Source (`src/cached-source.ts`)
 
@@ -64,6 +67,21 @@ Wraps a `Source` so remote reads survive restarts. Built for CI, where a cold fo
 - `getKeysPage` is exposed only when the inner source has it; its errors (`KeysPageUnsupportedError`) pass through uncached
 - `block`, `getChainSpecData` and `archive` go to the inner source: a warm start still makes four requests: the method list (`rpc_methods`), the block hash by height, the header and the body
 - Uses `node:fs`, so it runs under Bun and Node (the published CLI runs on Node). For that reason `src/index.ts` doesn't export it: the package entry is also the `browser` entry. The CLI imports it from `src/cached-source.ts`, and `src/index.test.ts` fails if the entry pulls in a Node built-in
+
+- The NDJSON file handling (tolerant replay, newline-framed appends, warn-and-continue on unreadable or unwritable files) lives in `src/record-file.ts` (`openRecordFile`), shared with `prefetchedSource`
+
+### Prefetched Source (`src/prefetched-source.ts`)
+
+Wraps a `Source` so a fork of the latest block loads the storage earlier runs read in bulk at startup, instead of one remote read at a time. Built for CI on a live fork, where the block changes on every run and `cachedSource` can't help.
+
+- The file is an append-only NDJSON list of the reads forks made, keys only, not tied to a block: `{ type: "value", key }` and `{ type: "keysPage", prefix, startKey, count }`
+- On creation, once `block` resolves, it reads the list and fetches every listed value with `getStorageBatch`, 200 keys per call, and every listed key page with `getKeysPage`, 16 calls at a time, at the fork's block. Each call's keys are served as soon as that call answers, so a slow or failed call only holds its own keys. Logs `prefetched the read list` with counts and time when done
+- A read of a listed value or page waits for its prefetch, then is served from memory; a read that isn't listed goes to the inner source right away and is appended to the list once, so the next run prefetches it
+- A failed prefetch call logs a warning; the reads it would have served go to the inner source
+- `getStorageDescendants` passes through unrecorded; `getKeysPage` is exposed only when the inner source has it
+- One fork writes a list at a time. Two forks sharing a file may append the same read twice; replay drops the duplicate
+- The list keeps keys that no longer exist or only mattered at one block (the read of such a key is cheap: it comes back `null` in the bulk read); delete the file to start over
+- Uses `node:fs` and is kept out of `src/index.ts`, like `cachedSource`
 
 ### Storage (`src/storage.ts`)
 
@@ -509,15 +527,17 @@ Entry point for the `forklift` command. Built with `commander`.
 forklift <url> [options]
 ```
 
-| Option                | Description                       | Default          |
-| --------------------- | --------------------------------- | ---------------- |
-| `-b, --block <block>` | Block number or hash to fork from | latest finalized |
-| `-p, --port <port>`   | Port to listen on                 | `3000`           |
-| `--cache <dir>`       | Keep remote reads in `<dir>`      | no cache         |
+| Option                | Description                           | Default          |
+| --------------------- | ------------------------------------- | ---------------- |
+| `-b, --block <block>` | Block number or hash to fork from     | latest finalized |
+| `-p, --port <port>`   | Port to listen on                     | `3000`           |
+| `--cache <dir>`       | Keep remote reads in `<dir>`          | no cache         |
+| `--prefetch <file>`   | Prefetch the reads listed in `<file>` | no prefetch      |
 
 - Block option: numeric strings are parsed as block numbers, anything else treated as a hex hash
 - Starts a `createWsServer` on the given port and logs the listening address
 - `--cache` wraps the remote source with `cachedSource`; config files set it per chain with `cache: <dir>`, and `--cache` given with `--config` is ignored with a warning
+- `--prefetch` wraps the (cached) remote source with `prefetchedSource`; config files set it per chain with `prefetch: <file>`, and `--prefetch` given with `--config` is ignored with a warning. Both CLI paths build the source with `remoteSource` (`cli/source.ts`)
 - Registered as `bin.forklift` in `package.json`; install with `bun link`
 
 ## Dependencies
@@ -538,6 +558,7 @@ forklift <url> [options]
 - [x] `createRemoteSource` implemented using archive API
 - [ ] Genesis source
 - [x] `cachedSource` — on-disk cache of source reads per block hash (CLI `--cache`, config `cache`)
+- [x] `prefetchedSource` — prefetch the reads earlier runs listed (CLI `--prefetch`, config `prefetch`)
 - [x] `Storage` trie implementation
 - [x] `Chain` data structures and observables
 - [x] `Chain.changeBest`, `changeFinalized`, `setStorage`
