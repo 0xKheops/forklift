@@ -10,7 +10,7 @@ Forklift is inspired by [@acala-network/chopsticks](https://github.com/AcalaNetw
 - Immutable merkle-trie-backed storage with structural sharing between blocks
 - Relay / parachain wiring helpers for local XCM testing
 - Native `polkadot-api` implementation without `polkadot-js`
-- Based on the new chainHead_v1 / archive_v1 JSON-RPC methods
+- Based on the new chainHead_v1 / archive_v1 JSON-RPC methods, and also serves the legacy `chain_*` / `state_*` / `author_*` / `system_*` dialect for polkadot-js style clients
 - YAML-based CLI config for single-chain and multi-chain setups
 
 ## Installation
@@ -410,6 +410,13 @@ Forklift serves a WebSocket JSON-RPC endpoint and currently includes methods in 
 - `transaction_v1_*`
 - `dev_*`
 - `forklift_xcm_*`
+- Legacy dialect:
+  - `chain_getBlockHash`, `chain_getHeader`, `chain_getBlock`, `chain_getFinalizedHead`, `chain_subscribeAllHeads`, `chain_subscribeNewHeads`, `chain_subscribeFinalizedHeads`
+  - `state_getStorage`, `state_queryStorageAt`, `state_call`, `state_getRuntimeVersion`, `state_getMetadata`, `state_subscribeStorage`, `state_subscribeRuntimeVersion`
+  - `author_submitExtrinsic`, `author_submitAndWatchExtrinsic`
+  - `system_chain`, `system_name`, `system_properties`, `system_health`, `system_accountNextIndex`
+
+Legacy calls without a block hash use the best block. Blocks older than the fork are read from the remote node.
 
 ## Acknowledgements
 

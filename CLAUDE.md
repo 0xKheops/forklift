@@ -7,7 +7,7 @@ A remake of [AcalaNetwork/chopsticks](https://github.com/AcalaNetwork/chopsticks
 1. **Multiple forks**: Unlike chopsticks which has one single head, forklift supports multiple concurrent forks
 2. **polkadot-api native**: Built entirely on polkadot-api instead of polkadot-js
 3. **smoldot runtime execution**: All runtime calls execute locally via smoldot, not on the remote node
-4. **New JSON-RPC spec first**: Uses the new archive RPC methods; the only legacy RPC is `state_getKeysPaged`, used when the remote supports it because the archive spec can't page through keys
+4. **New JSON-RPC spec upstream**: Reads the remote node through the new archive RPC methods; the only legacy RPC it consumes is `state_getKeysPaged`, used when the remote supports it because the archive spec can't page through keys. The legacy dialect (`chain_*`, `state_*`, `author_*`, `system_*`) is served to clients
 
 ## Architecture
 
@@ -244,6 +244,7 @@ Validates and orders transactions for inclusion in blocks.
 ```typescript
 interface TxPool {
   addTx(tx: Uint8Array): Promise<void>;
+  validateTx(block: Block, tx: Uint8Array): Promise<TxValidity>;
   getTxsForBlock(block: Block): Promise<Uint8Array[]>;
   destroy(): void;
   txAdded$: Observable<void>;
@@ -257,6 +258,7 @@ interface TxPool {
 - Pruned blocks' tx pools are cleared
 - `getTxsForBlock` awaits all pending validations, prunes invalid txs, then topologically sorts by `requires`/`provides` tags, with priority-based ordering within groups
 - `txAdded$` emits after a tx is added, allowing forklift to auto-build blocks
+- `validateTx` runs `TaggedTransactionQueue_validate_transaction` at one block without touching the pool; the legacy `author_*` methods use it to reject invalid extrinsics before `addTx`
 
 ### Pre-queries (`src/prequeries.ts`)
 
@@ -307,30 +309,51 @@ const createServer = (ctx: ServerContext): JsonRpcProvider
 
 **Implemented methods:**
 
-| Method                           | File              |
-| -------------------------------- | ----------------- |
-| `chainHead_v1_follow`            | chainHead_v1.ts   |
-| `chainHead_v1_unfollow`          | chainHead_v1.ts   |
-| `chainHead_v1_header`            | chainHead_v1.ts   |
-| `chainHead_v1_body`              | chainHead_v1.ts   |
-| `chainHead_v1_storage`           | chainHead_v1.ts   |
-| `chainHead_v1_call`              | chainHead_v1.ts   |
-| `chainHead_v1_stopOperation`     | chainHead_v1.ts   |
-| `chainHead_v1_unpin`             | chainHead_v1.ts   |
-| `chainSpec_v1_chainName`         | chainSpec_v1.ts   |
-| `chainSpec_v1_genesisHash`       | chainSpec_v1.ts   |
-| `chainSpec_v1_properties`        | chainSpec_v1.ts   |
-| `transaction_v1_broadcast`       | transaction_v1.ts |
-| `transaction_v1_stop`            | transaction_v1.ts |
-| `dev_newBlock`                   | dev.ts            |
-| `dev_setStorage`                 | dev.ts            |
-| `forklift_xcm_attach_relay`      | forklift_xcm.ts   |
-| `forklift_xcm_attach_sibling`    | forklift_xcm.ts   |
-| `forklift_xcm_consume_dmp`       | forklift_xcm.ts   |
-| `forklift_xcm_push_ump`          | forklift_xcm.ts   |
-| `forklift_xcm_push_hrmp`         | forklift_xcm.ts   |
-| `forklift_xcm_open_hrmp_channel` | forklift_xcm.ts   |
-| `rpc_methods`                    | serve.ts (inline) |
+| Method                           | File                    |
+| -------------------------------- | ----------------------- |
+| `chainHead_v1_follow`            | chainHead_v1.ts         |
+| `chainHead_v1_unfollow`          | chainHead_v1.ts         |
+| `chainHead_v1_header`            | chainHead_v1.ts         |
+| `chainHead_v1_body`              | chainHead_v1.ts         |
+| `chainHead_v1_storage`           | chainHead_v1.ts         |
+| `chainHead_v1_call`              | chainHead_v1.ts         |
+| `chainHead_v1_stopOperation`     | chainHead_v1.ts         |
+| `chainHead_v1_unpin`             | chainHead_v1.ts         |
+| `chainSpec_v1_chainName`         | chainSpec_v1.ts         |
+| `chainSpec_v1_genesisHash`       | chainSpec_v1.ts         |
+| `chainSpec_v1_properties`        | chainSpec_v1.ts         |
+| `transaction_v1_broadcast`       | transaction_v1.ts       |
+| `transaction_v1_stop`            | transaction_v1.ts       |
+| `dev_newBlock`                   | dev.ts                  |
+| `dev_setStorage`                 | dev.ts                  |
+| `forklift_xcm_attach_relay`      | forklift_xcm.ts         |
+| `forklift_xcm_attach_sibling`    | forklift_xcm.ts         |
+| `forklift_xcm_consume_dmp`       | forklift_xcm.ts         |
+| `forklift_xcm_push_ump`          | forklift_xcm.ts         |
+| `forklift_xcm_push_hrmp`         | forklift_xcm.ts         |
+| `forklift_xcm_open_hrmp_channel` | forklift_xcm.ts         |
+| `chain_getBlockHash`             | legacy/chain.ts         |
+| `chain_getHeader`                | legacy/chain.ts         |
+| `chain_getBlock`                 | legacy/chain.ts         |
+| `chain_getFinalizedHead`         | legacy/chain.ts         |
+| `chain_subscribeAllHeads`        | legacy/subscriptions.ts |
+| `chain_subscribeNewHeads`        | legacy/subscriptions.ts |
+| `chain_subscribeFinalizedHeads`  | legacy/subscriptions.ts |
+| `state_getStorage`               | legacy/state.ts         |
+| `state_queryStorageAt`           | legacy/state.ts         |
+| `state_call`                     | legacy/state.ts         |
+| `state_getRuntimeVersion`        | legacy/state.ts         |
+| `state_getMetadata`              | legacy/state.ts         |
+| `state_subscribeStorage`         | legacy/subscriptions.ts |
+| `state_subscribeRuntimeVersion`  | legacy/subscriptions.ts |
+| `author_submitExtrinsic`         | legacy/author.ts        |
+| `author_submitAndWatchExtrinsic` | legacy/subscriptions.ts |
+| `system_chain`                   | legacy/system.ts        |
+| `system_name`                    | legacy/system.ts        |
+| `system_properties`              | legacy/system.ts        |
+| `system_health`                  | legacy/system.ts        |
+| `system_accountNextIndex`        | legacy/system.ts        |
+| `rpc_methods`                    | serve.ts (inline)       |
 
 **Design decisions:**
 
@@ -476,6 +499,23 @@ Direct para-to-para without relay chain involvement:
 - `dev_newBlock` — triggers block production, accepts optional `parent` and `unsafeBlockHeight`
 - `dev_setStorage` — applies storage overrides to best (or specified) block; accepts array of `[key, value | null]` pairs
 
+### Legacy RPC (`src/rpc/legacy/`)
+
+The pre-spec dialect that polkadot-js style clients (e.g. the Talisman extension) use. `legacyMethods` in `legacy/index.ts` is spread into the server's method map.
+
+- `block.ts` — `readBlock(ctx, hash?)` returns a `BlockReader` (`header`, `body`, `storage`, `call`, `runtimeVersion`) for the best block when `hash` is omitted. Forked blocks read from the chain and run calls in the executor; blocks older than the fork are read from `source.archive`, the same fallback as `archive_v1.ts`
+- Headers are JSON `{ parentHash, number: "0x…", stateRoot, extrinsicsRoot, digest: { logs } }`, each log the SCALE-encoded digest item, so re-encoding the JSON gives the block hash
+- `state_getRuntimeVersion` decodes the hex-encoded `specName`/`implName` from the executor and adds `systemVersion`, matching a real node
+- `method.ts` — `legacyMethod(handler)` reads positional params and turns a thrown `RpcError` into a JSON-RPC error (`-32603` for anything else)
+- `subscriptions.ts` — one table maps each subscribe method to its notification method, unsubscribe method and update stream. Unsubscribe methods: `chain_unsubscribeAllHeads`, `chain_unsubscribeNewHeads`, `chain_unsubscribeFinalizedHeads`, `state_unsubscribeStorage`, `state_unsubscribeRuntimeVersion`, `author_unwatchExtrinsic`. Subscriptions live in `con.context.legacy_subs`, end on `disconnect$`, and an unsubscribe only matches its own kind (`true`/`false` like a real node)
+  - `chain_allHead`: every new block; `chain_newHead`: current best, then each best change; `chain_finalizedHead`: current finalized, then every newly finalized block in order
+  - `state_storage`: a snapshot of all keys at best, then only the keys whose value changed on each new best
+  - `state_runtimeVersion`: current runtime, then each runtime change
+  - `author_extrinsicUpdate`: `"ready"`, `{ inBlock }`, `{ retracted }` when that block is pruned, `{ finalized }` (then the subscription ends)
+- `author_submitExtrinsic` and `author_submitAndWatchExtrinsic` validate at best first and fail with `1010 Invalid Transaction` (reason in `data`) without pooling
+- `system_accountNextIndex` is the on-chain `AccountNonceApi_account_nonce` at best; it ignores pooled transactions
+- Not implemented: `state_getKeys`, `state_getKeysPaged`, `system_version`
+
 ### chainSpec_v1 RPC (`src/rpc/chainSpec_v1.ts`)
 
 Delegates to `source.getChainSpecData()` for chain name, genesis hash, and properties.
@@ -528,6 +568,7 @@ forklift <url> [options]
 - [x] `chainHead_v1_follow`, `chainHead_v1_header`, `chainHead_v1_body`, `chainHead_v1_storage`, `chainHead_v1_call`, `chainHead_v1_unpin`, `chainHead_v1_stopOperation`, `chainHead_v1_unfollow`
 - [x] `chainSpec_v1_chainName`, `chainSpec_v1_genesisHash`, `chainSpec_v1_properties`
 - [x] `transaction_v1_broadcast`, `transaction_v1_stop`
+- [x] Legacy `chain_*`, `state_*`, `author_*`, `system_*` methods and subscriptions
 - [x] `dev_newBlock`, `dev_setStorage`
 - [x] Relay chain support (`ParaInherent.enter` inherent)
 - [x] `disableOnIdle` option to skip on_idle hooks during block production
