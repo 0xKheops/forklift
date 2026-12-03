@@ -67,12 +67,15 @@ export interface Source {
 }
 
 const METHOD_NOT_FOUND = -32601;
-const RATE_LIMITED = -32004;
+const RATE_LIMITED = new Set([-32004, -32999]);
 const RATE_LIMIT_RETRIES = 10;
 const DEFAULT_RETRY_AFTER_MS = 500;
 
 const isRpcError = (error: unknown, code: number): error is RpcError =>
   error instanceof RpcError && error.code === code;
+
+const isRateLimited = (error: unknown): error is RpcError =>
+  error instanceof RpcError && RATE_LIMITED.has(error.code);
 
 export class KeysPageUnsupportedError extends Error {
   constructor(cause: unknown) {
@@ -128,8 +131,7 @@ export const wsSource = (
       try {
         return await substrateClient.request<T>(method, params);
       } catch (error) {
-        if (!isRpcError(error, RATE_LIMITED) || retries >= RATE_LIMIT_RETRIES)
-          throw error;
+        if (!isRateLimited(error) || retries >= RATE_LIMIT_RETRIES) throw error;
         const retryAfterMs =
           error.data?.retry_after_ms ?? DEFAULT_RETRY_AFTER_MS;
         log.debug({ method, retryAfterMs }, "rate limited, retrying");
