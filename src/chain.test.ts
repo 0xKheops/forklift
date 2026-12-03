@@ -160,8 +160,10 @@ const forkWithHeldReads = async () => {
   return { chain, hash, ...holdSourceReads(source) };
 };
 
-const buildingFork = async () => {
-  const { chain, hash } = await forkOf("absent", emptyBlockExecutor());
+const buildingFork = async (
+  keysPage: "supported" | "unsupported" | "absent" = "absent"
+) => {
+  const { chain, hash } = await forkOf(keysPage, emptyBlockExecutor());
   let height = 1;
   const childOf = async (parent: HexString) =>
     (
@@ -428,6 +430,37 @@ describe("chain.getNextKey", () => {
     const withFewAbsentReads = await timedWalk(30);
     expect(await timedWalk(300)).toBeLessThan(withFewAbsentReads * 3);
   }, 30_000);
+
+  test("walks the keys of each block", async () => {
+    const { chain, hash, childOf } = await buildingFork("supported");
+    const child = await childOf(hash);
+    const replacement = mapKey(1);
+    chain.setStorage(child, {
+      [mapKeys[0]!]: null,
+      [replacement]: new Uint8Array([1]),
+    });
+
+    expect(await walk(chain, child, mapPrefix)).toEqual([
+      replacement,
+      ...mapKeys.slice(1),
+    ]);
+    expect(await walk(chain, hash, mapPrefix)).toEqual(mapKeys);
+  });
+
+  test.each(["supported", "absent"] as const)(
+    "stops at the end of the prefix when the next one is loaded (key listing %s)",
+    async (keysPage) => {
+      const { chain, hash } = await forkOf(keysPage);
+      chain.setStorage(hash, { [`${adjacentPrefix}00`]: new Uint8Array([1]) });
+      await chain.getStorage(hash, `${adjacentPrefix}01`);
+      await chain.getStorage(hash, mapKeys[0]!);
+
+      expect(await walk(chain, hash, mapPrefix)).toEqual(mapKeys);
+      expect(await chain.getNextKey(hash, mapPrefix, mapKeys.at(-1)!)).toBe(
+        null
+      );
+    }
+  );
 
   test("reads a prefix that fits one key page in one value request", async () => {
     const { chain, calls, hash } = await forkOf("supported");

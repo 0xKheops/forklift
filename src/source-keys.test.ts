@@ -8,7 +8,7 @@ const keys = Array.from(
   (_, i): HexString => `0xaa${i.toString(16).padStart(4, "0")}`
 );
 
-const countingSource = () => {
+const countingSource = (failingRequests = 0) => {
   const requests: HexString[] = [];
   const getKeysPage = async (
     prefix: HexString,
@@ -16,6 +16,8 @@ const countingSource = () => {
     count: number
   ) => {
     requests.push(startKey);
+    if (requests.length <= failingRequests)
+      throw new Error("Temporarily overloaded");
     return keys
       .filter((key) => key.startsWith(prefix) && key > startKey)
       .slice(0, count);
@@ -62,6 +64,16 @@ describe("createSourceKeys", () => {
 
     expect(results).toEqual([keys[0]!, keys[0]!]);
     expect(requests).toEqual([prefix]);
+  });
+
+  test("requests a page again after the request for it failed", async () => {
+    const { requests, sourceKeys } = countingSource(1);
+
+    await expect(sourceKeys.nextKey(prefix, prefix)).rejects.toThrow(
+      "Temporarily overloaded"
+    );
+    expect(await sourceKeys.nextKey(prefix, prefix)).toBe(keys[0]!);
+    expect(requests).toEqual([prefix, prefix]);
   });
 
   test("walks a large prefix in linear time", async () => {
