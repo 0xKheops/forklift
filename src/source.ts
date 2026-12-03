@@ -69,7 +69,8 @@ export interface Source {
 const METHOD_NOT_FOUND = -32601;
 const RATE_LIMITED = new Set([-32004, -32999]);
 const RATE_LIMIT_RETRIES = 10;
-const DEFAULT_RETRY_AFTER_MS = 500;
+const FIRST_RETRY_AFTER_MS = 500;
+const MAX_RETRY_AFTER_MS = 8_000;
 
 const isRpcError = (error: unknown, code: number): error is RpcError =>
   error instanceof RpcError && error.code === code;
@@ -133,7 +134,8 @@ export const wsSource = (
       } catch (error) {
         if (!isRateLimited(error) || retries >= RATE_LIMIT_RETRIES) throw error;
         const retryAfterMs =
-          error.data?.retry_after_ms ?? DEFAULT_RETRY_AFTER_MS;
+          error.data?.retry_after_ms ??
+          Math.min(FIRST_RETRY_AFTER_MS * 2 ** retries, MAX_RETRY_AFTER_MS);
         log.debug({ method, retryAfterMs }, "rate limited, retrying");
         await new Promise((resolve) => setTimeout(resolve, retryAfterMs));
       }

@@ -152,18 +152,20 @@ describe("wsSource.getKeysPage", () => {
     expect(requests).toBe(3);
   });
 
-  test("retries a rate limit error that names no delay", async () => {
-    let requests = 0;
+  test("backs off longer each time a rate limit names no delay", async () => {
+    const requests: number[] = [];
     const source = sourceOf(
       fakeRemote((method) =>
-        method === "state_getKeysPaged" && ++requests < 2
+        method === "state_getKeysPaged" && requests.push(performance.now()) < 3
           ? { error: { code: -32999, message: "RPC rate limit exceeded" } }
           : { result: ["0xaa01"] }
       )
     );
 
     expect(await source.getKeysPage!("0xaa", "0xaa", 10)).toEqual(["0xaa01"]);
-    expect(requests).toBe(2);
+    const [first, second, third] = requests as [number, number, number];
+    expect(second - first).toBeGreaterThanOrEqual(450);
+    expect(third - second).toBeGreaterThanOrEqual(950);
   });
 
   test("gives up on a remote that stays rate limited", async () => {
