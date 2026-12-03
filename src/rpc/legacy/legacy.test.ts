@@ -1077,6 +1077,17 @@ describe("legacy author_* methods", () => {
     expect(world.submitted).toEqual([]);
   });
 
+  test("author_submitExtrinsic accepts an extrinsic of several megabytes", async () => {
+    const world = createWorld();
+    const rpc = connect(world.provider);
+    const runtimeUpgrade: HexString = `0x${"ab".repeat(2_972_609)}`;
+
+    expect(
+      (await rpc.response("author_submitExtrinsic", [runtimeUpgrade])).error
+    ).toBeUndefined();
+    expect(world.submitted.map(Binary.toHex)).toEqual([runtimeUpgrade]);
+  });
+
   test("author_submitAndWatchExtrinsic reports ready, inBlock, retracted and finalized", async () => {
     const world = createWorld();
     const rpc = connect(world.provider);

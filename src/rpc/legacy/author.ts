@@ -63,7 +63,11 @@ const acceptExtrinsic = async (
   extrinsic: HexString | undefined,
   { chain, txPool }: ServerContext
 ) => {
-  if (typeof extrinsic !== "string" || !/^0x([0-9a-fA-F]{2})+$/.test(extrinsic))
+  if (
+    typeof extrinsic !== "string" ||
+    extrinsic.length % 2 !== 0 ||
+    !/^0x[0-9a-fA-F]+$/.test(extrinsic)
+  )
     throw new RpcError(-32602, "Invalid extrinsic");
   const tx = Binary.fromHex(extrinsic);
   const best = chain.getBlock(await firstValueFrom(chain.best$))!;
