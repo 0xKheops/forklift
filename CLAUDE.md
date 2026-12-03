@@ -26,7 +26,7 @@ interface Source {
   getStorage(key): Promise<Uint8Array | null>;
   getStorageBatch(keys): Promise<(Uint8Array | null)[]>;
   getStorageDescendants(prefix): Promise<Record<HexString, Uint8Array>>;
-  getKeysPage?(prefix, startKey, count): Promise<HexString[]>; // keys sorting after startKey
+  getKeysPage?(prefix, startKey, count): Promise<HexString[]>; // first `count` keys after startKey; fewer means none remain
   getChainSpecData(): Promise<ChainSpecData>;
   destroy(): void;
 }

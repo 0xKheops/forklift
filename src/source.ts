@@ -34,7 +34,9 @@ export interface Source {
   ): Promise<Record<HexString, Uint8Array>>;
 
   /**
-   * Get up to `count` keys under a prefix that sort after `startKey`.
+   * Get the first `count` keys under `prefix` that sort strictly after
+   * `startKey`, in ascending order, or all remaining keys if fewer exist.
+   * Fewer than `count` keys means none remain after them.
    * Rejects with `KeysPageUnsupportedError` when the remote can't list keys.
    */
   getKeysPage?(
