@@ -221,6 +221,8 @@ const createWorld = () => {
     forkBase,
     submitted,
     provider,
+    chain,
+    newBlocks$,
     addBlock,
     setBest: (hash: HexString) => best.next(hash),
     finalize: (hash: HexString) => finalized.next(hash),
@@ -556,6 +558,21 @@ describe("legacy subscriptions", () => {
     world.addBlock(world.forkBase.hash);
 
     expect(rpc.notifications(sub)).toEqual([]);
+  });
+
+  test("a subscription still opening when the client disconnects is torn down", async () => {
+    const world = createWorld();
+    const connection = world.provider(() => {});
+    connection.send({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "chain_subscribeAllHeads",
+      params: [],
+    });
+    connection.disconnect();
+    await Bun.sleep(1);
+
+    expect(world.newBlocks$.observed).toBe(false);
   });
 });
 

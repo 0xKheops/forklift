@@ -3,7 +3,7 @@ import {
   type JsonRpcProvider,
 } from "@polkadot-api/substrate-client";
 import { filterObject } from "polkadot-api/utils";
-import { Subject } from "rxjs";
+import { ReplaySubject } from "rxjs";
 import {
   archive_v1_body,
   archive_v1_call,
@@ -109,7 +109,7 @@ export const createServer = (
 
   const provider: JsonRpcProvider = (_send) => {
     let disconnected = false;
-    const disconnect = new Subject<void>();
+    const disconnect = new ReplaySubject<void>(1);
     const send = (msg: JsonRpcMessage) => (disconnected ? null : _send(msg));
     const con: Connection = {
       send,
