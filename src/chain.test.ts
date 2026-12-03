@@ -15,17 +15,22 @@ const mapKey = (i: number): HexString =>
 const mapKeys = Array.from({ length: KEYS_PAGE_SIZE + 5 }, (_, i) =>
   mapKey(i * 2)
 );
+const smallPrefix: HexString = `0x${"cc".repeat(32)}`;
+const smallKeys = [1, 2, 3].map((i): HexString => `${smallPrefix}0${i}`);
 
 const memorySource = (keysPage: "supported" | "unsupported" | "absent") => {
   const storage = new Map<HexString, Uint8Array>([
     ["0x3a636f6465", new Uint8Array([0])],
     ...mapKeys.map((key) => [key, Binary.fromText(key)] as const),
     [`${otherPrefix}00`, new Uint8Array([1])],
+    ...[smallPrefix, ...smallKeys].map(
+      (key) => [key, Binary.fromText(key)] as const
+    ),
   ]);
   const sortedKeys = [...storage.keys()].sort();
   const keysUnder = (prefix: HexString) =>
     sortedKeys.filter((key) => key.startsWith(prefix));
-  const calls = { keysPage: 0, descendants: 0 };
+  const calls = { keysPage: 0, descendants: 0, valueRequests: 0 };
 
   const source: Source = {
     block: Promise.resolve({
@@ -39,8 +44,14 @@ const memorySource = (keysPage: "supported" | "unsupported" | "absent") => {
       },
       body: [],
     }),
-    getStorage: async (key) => storage.get(key) ?? null,
-    getStorageBatch: async (keys) => keys.map((key) => storage.get(key) ?? null),
+    getStorage: async (key) => {
+      calls.valueRequests++;
+      return storage.get(key) ?? null;
+    },
+    getStorageBatch: async (keys) => {
+      calls.valueRequests++;
+      return keys.map((key) => storage.get(key) ?? null);
+    },
     getStorageDescendants: async (prefix) => {
       calls.descendants++;
       return Object.fromEntries(
@@ -120,6 +131,7 @@ const forkOf = async (
   const { source, calls } = memorySource(keysPage);
   const chain = createChain(source, executor, pino({ level: "silent" }));
   const hash = await firstValueFrom(chain.finalized$);
+  calls.valueRequests = 0;
   return { chain, calls, hash, source };
 };
 
@@ -361,7 +373,7 @@ describe("chain.getNextKey", () => {
     const { chain, calls, hash } = await forkOf("supported");
 
     expect(await walk(chain, hash, mapPrefix)).toEqual(mapKeys);
-    expect(calls).toEqual({ keysPage: 2, descendants: 0 });
+    expect(calls).toEqual({ keysPage: 2, descendants: 0, valueRequests: 0 });
   });
 
   test("includes keys set on the block and skips keys deleted on it", async () => {
@@ -393,7 +405,33 @@ describe("chain.getNextKey", () => {
     });
 
     expect(await chain.getNextKey(hash, mapPrefix, mapPrefix)).toBe(blockKey);
-    expect(calls).toEqual({ keysPage: 1, descendants: 0 });
+    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 0 });
+  });
+
+  test("reads a prefix that fits one key page in one value request", async () => {
+    const { chain, calls, hash } = await forkOf("supported");
+
+    expect(await walk(chain, hash, smallPrefix)).toEqual(smallKeys);
+    for (const key of smallKeys)
+      expect((await chain.getStorage(hash, key)).value).toEqual(
+        Binary.fromText(key)
+      );
+    expect(await chain.getNextKey(hash, smallPrefix, "0x")).toBe(smallPrefix);
+    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 1 });
+  });
+
+  test("keeps block changes when it reads a whole prefix", async () => {
+    const { chain, hash } = await forkOf("supported");
+    chain.setStorage(hash, {
+      [smallKeys[0]!]: null,
+      [smallKeys[1]!]: new Uint8Array([9]),
+    });
+
+    expect(await walk(chain, hash, smallPrefix)).toEqual(smallKeys.slice(1));
+    expect((await chain.getStorage(hash, smallKeys[0]!)).value).toBeNull();
+    expect((await chain.getStorage(hash, smallKeys[1]!)).value).toEqual(
+      new Uint8Array([9])
+    );
   });
 
   test.each(["supported", "unsupported", "absent"] as const)(
@@ -415,13 +453,13 @@ describe("chain.getNextKey", () => {
 
     expect(await walk(chain, hash, mapPrefix)).toEqual(mapKeys.slice(1));
     expect(await walk(chain, hash, otherPrefix)).toEqual([`${otherPrefix}00`]);
-    expect(calls).toEqual({ keysPage: 1, descendants: 2 });
+    expect(calls).toEqual({ keysPage: 1, descendants: 2, valueRequests: 0 });
   });
 
   test("loads whole prefixes when the source has no key listing", async () => {
     const { chain, calls, hash } = await forkOf("absent");
 
     expect(await walk(chain, hash, mapPrefix)).toEqual(mapKeys);
-    expect(calls).toEqual({ keysPage: 0, descendants: 1 });
+    expect(calls).toEqual({ keysPage: 0, descendants: 1, valueRequests: 0 });
   });
 });

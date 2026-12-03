@@ -287,6 +287,39 @@ export const createChain = (
     });
   };
 
+  const storeWholePrefix = (
+    initialBlock: Block,
+    prefix: HexString,
+    entries: Array<[HexString, Uint8Array | null]>
+  ): StorageNode => {
+    const binPrefix = Binary.fromHex(prefix);
+    for (const [key, value] of entries) {
+      const binKey = Binary.fromHex(key);
+      if (isLoaded(initialBlock.storageRoot, binKey)) continue;
+      initialBlock.storageRoot = insertValue(
+        initialBlock.storageRoot,
+        binKey,
+        binKey.length * 2,
+        value
+      );
+    }
+    if (!getNode(initialBlock.storageRoot, binPrefix, binPrefix.length * 2))
+      initialBlock.storageRoot = insertValue(
+        initialBlock.storageRoot,
+        binPrefix,
+        binPrefix.length * 2,
+        null
+      );
+    const rootNode = getNode(
+      initialBlock.storageRoot,
+      binPrefix,
+      binPrefix.length * 2
+    )!;
+    rootNode.exhaustive = true;
+    forEachDescendant(rootNode, (node) => (node.exhaustive = true));
+    return rootNode;
+  };
+
   const loadDescendantsFromSource = async (
     prefix: HexString
   ): Promise<StorageNode> => {
@@ -305,31 +338,24 @@ export const createChain = (
 
     storageStats.misses++;
     const sourceDescendants = await source.getStorageDescendants(prefix);
-    for (const key in sourceDescendants) {
-      const binKey = Binary.fromHex(key);
-      if (isLoaded(initialBlock.storageRoot, binKey)) continue;
-      initialBlock.storageRoot = insertValue(
-        initialBlock.storageRoot,
-        binKey,
-        binKey.length * 2,
-        sourceDescendants[key]!
-      );
-    }
-    if (!getNode(initialBlock.storageRoot, binPrefix, binPrefix.length * 2))
-      initialBlock.storageRoot = insertValue(
-        initialBlock.storageRoot,
-        binPrefix,
-        binPrefix.length * 2,
-        null
-      );
-    const rootNode = getNode(
-      initialBlock.storageRoot,
-      binPrefix,
-      binPrefix.length * 2
-    )!;
-    rootNode.exhaustive = true;
-    forEachDescendant(rootNode, (node) => (node.exhaustive = true));
-    return rootNode;
+    return storeWholePrefix(
+      initialBlock,
+      prefix,
+      Object.entries(sourceDescendants) as Array<[HexString, Uint8Array]>
+    );
+  };
+
+  const loadWholePrefixValues = async (
+    prefix: HexString,
+    keys: HexString[]
+  ) => {
+    const keysWithPrefix = keys[0] === prefix ? keys : [prefix, ...keys];
+    const values = await source.getStorageBatch(keysWithPrefix);
+    storeWholePrefix(
+      await asyncInitialBlock,
+      prefix,
+      keysWithPrefix.map((key, i) => [key, values[i] ?? null])
+    );
   };
 
   const getStorageDescendants = async (
@@ -409,8 +435,16 @@ export const createChain = (
     return nextHex?.startsWith(prefix) ? nextHex : null;
   };
 
+  const getKeysPage = source.getKeysPage?.bind(source);
   let sourceKeys =
-    source.getKeysPage && createSourceKeys(source.getKeysPage.bind(source));
+    getKeysPage &&
+    createSourceKeys(async (prefix, startKey, count) => {
+      const keys = await getKeysPage(prefix, startKey, count);
+      const holdsWholePrefix =
+        startKey <= prefix && keys.length > 0 && keys.length < count;
+      if (holdsWholePrefix) await loadWholePrefixValues(prefix, keys);
+      return keys;
+    });
 
   const nextSourceKey = async (
     prefix: HexString,
