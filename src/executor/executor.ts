@@ -62,7 +62,7 @@ export const executor: Executor = {
 };
 
 const MIN_PREFIX_LEN = 32 * 2 + 2; // module + method + 0x
-const createJsCallback = (
+export const createJsCallback = (
   storage: RuntimeCallParams["storage"],
   overlay: Record<HexString, HexString | null>
 ): JsCallback => {
@@ -85,23 +85,14 @@ const createJsCallback = (
       prefix =
         prefix.length < MIN_PREFIX_LEN ? key.slice(0, MIN_PREFIX_LEN) : prefix;
 
-      // Get all descendants under the prefix and find the next key after `key`
-      const descendants = await storage.getDescendantKeys(prefix);
+      let fromStorage = await storage.getNextKey(prefix, key);
+      while (fromStorage && overlay[fromStorage] === null)
+        fromStorage = await storage.getNextKey(prefix, fromStorage);
+      const fromOverlay = Object.keys(overlay)
+        .filter((k) => k > key && k.startsWith(prefix) && overlay[k] !== null)
+        .sort()[0];
 
-      // Merge with overlay
-      const allKeys = new Set([
-        ...descendants,
-        ...Object.keys(overlay).filter(
-          (k) => k.startsWith(prefix) && overlay[k] !== null
-        ),
-      ]);
-      // Remove keys that are deleted in overlay
-      for (const k of Object.keys(overlay)) {
-        if (overlay[k] === null) allKeys.delete(k);
-      }
-      const keys = [...allKeys].sort();
-      const idx = keys.findIndex((k) => k > key);
-      return idx >= 0 ? keys[idx] : undefined;
+      return [fromStorage, fromOverlay].filter((k) => k != null).sort()[0];
     },
 
     async offchainGetStorage(_key: HexString): Promise<string | undefined> {

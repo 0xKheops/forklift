@@ -13,10 +13,7 @@ export const blockStorage = (
 
   return {
     code,
-    async getDescendantKeys(prefix) {
-      const descendants = await chain.getStorageDescendants(hash, prefix);
-      return Object.keys(descendants);
-    },
+    getNextKey: (prefix, key) => chain.getNextKey(hash, prefix, key),
     async getValue(key) {
       const node = await chain.getStorage(hash, key);
       return node.value ?? null;

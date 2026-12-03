@@ -5,15 +5,18 @@ import { Binary, type HexString } from "polkadot-api";
 import { firstValueFrom } from "rxjs";
 import { createChain, type Chain } from "./chain";
 import type { Executor, RuntimeVersion } from "./executor/interface";
-import type { Source } from "./source";
+import { KeysPageUnsupportedError, type Source } from "./source";
+import { KEYS_PAGE_SIZE } from "./source-keys";
 
 const mapPrefix: HexString = `0x${"aa".repeat(32)}`;
 const otherPrefix: HexString = `0x${"bb".repeat(32)}`;
 const mapKey = (i: number): HexString =>
   `${mapPrefix}${i.toString(16).padStart(8, "0")}`;
-const mapKeys = Array.from({ length: 5 }, (_, i) => mapKey(i * 2));
+const mapKeys = Array.from({ length: KEYS_PAGE_SIZE + 5 }, (_, i) =>
+  mapKey(i * 2)
+);
 
-const memorySource = () => {
+const memorySource = (keysPage: "supported" | "unsupported" | "absent") => {
   const storage = new Map<HexString, Uint8Array>([
     ["0x3a636f6465", new Uint8Array([0])],
     ...mapKeys.map((key) => [key, Binary.fromText(key)] as const),
@@ -22,6 +25,7 @@ const memorySource = () => {
   const sortedKeys = [...storage.keys()].sort();
   const keysUnder = (prefix: HexString) =>
     sortedKeys.filter((key) => key.startsWith(prefix));
+  const calls = { keysPage: 0, descendants: 0 };
 
   const source: Source = {
     block: Promise.resolve({
@@ -37,14 +41,26 @@ const memorySource = () => {
     }),
     getStorage: async (key) => storage.get(key) ?? null,
     getStorageBatch: async (keys) => keys.map((key) => storage.get(key) ?? null),
-    getStorageDescendants: async (prefix) =>
-      Object.fromEntries(
+    getStorageDescendants: async (prefix) => {
+      calls.descendants++;
+      return Object.fromEntries(
         keysUnder(prefix).map((key) => [key, storage.get(key)!])
-      ),
+      );
+    },
     getChainSpecData: () => new Promise(() => {}),
     destroy: () => {},
   };
-  return source;
+  if (keysPage === "absent") return { source, calls };
+
+  source.getKeysPage = async (prefix, startKey, count) => {
+    calls.keysPage++;
+    if (keysPage === "unsupported")
+      throw new KeysPageUnsupportedError(new Error("Method not found"));
+    return keysUnder(prefix)
+      .filter((key) => key > startKey)
+      .slice(0, count);
+  };
+  return { source, calls };
 };
 
 const idleExecutor: Executor = {
@@ -52,6 +68,17 @@ const idleExecutor: Executor = {
   runRuntimeCall: () => new Promise(() => {}),
   createProof: () => new Promise(() => {}),
   decodeProof: () => new Promise(() => {}),
+};
+
+const walk = async (chain: Chain, hash: HexString, prefix: HexString) => {
+  const walked: HexString[] = [];
+  for (
+    let key = await chain.getNextKey(hash, prefix, prefix);
+    key;
+    key = await chain.getNextKey(hash, prefix, key)
+  )
+    walked.push(key);
+  return walked;
 };
 
 const relayMetadata = Binary.toHex(
@@ -86,10 +113,14 @@ const emptyBlockExecutor = (): Executor => {
   };
 };
 
-const forkOf = async (executor = idleExecutor, source = memorySource()) => {
+const forkOf = async (
+  keysPage: "supported" | "unsupported" | "absent",
+  executor = idleExecutor
+) => {
+  const { source, calls } = memorySource(keysPage);
   const chain = createChain(source, executor, pino({ level: "silent" }));
   const hash = await firstValueFrom(chain.finalized$);
-  return { chain, hash };
+  return { chain, calls, hash, source };
 };
 
 const holdSourceReads = (source: Source) => {
@@ -110,13 +141,12 @@ const holdSourceReads = (source: Source) => {
 };
 
 const forkWithHeldReads = async () => {
-  const source = memorySource();
-  const { chain, hash } = await forkOf(idleExecutor, source);
+  const { chain, hash, source } = await forkOf("absent");
   return { chain, hash, ...holdSourceReads(source) };
 };
 
 const buildingFork = async () => {
-  const { chain, hash } = await forkOf(emptyBlockExecutor());
+  const { chain, hash } = await forkOf("absent", emptyBlockExecutor());
   let height = 1;
   const childOf = async (parent: HexString) =>
     (
@@ -167,8 +197,10 @@ describe("chain.getStorage", () => {
 
     for (const value of [written, null])
       test(`returns the child block's ${value ? "value" : "delete"} written while a ${name} source read is pending`, async () => {
-        const source = memorySource();
-        const { chain, hash } = await forkOf(emptyBlockExecutor(), source);
+        const { chain, hash, source } = await forkOf(
+          "absent",
+          emptyBlockExecutor()
+        );
         const { hash: child } = await chain.newBlock({
           parent: hash,
           unsafeBlockHeight: 2,
@@ -188,8 +220,7 @@ describe("chain.getStorage", () => {
   }
 
   test("returns one state for a batch read across a pending write", async () => {
-    const source = memorySource();
-    const { chain, hash } = await forkOf(idleExecutor, source);
+    const { chain, hash, source } = await forkOf("absent");
     const [warm, cold] = mapKeys as [HexString, HexString];
     await chain.getStorage(hash, warm);
     const { started, release } = holdSourceReads(source);
@@ -218,7 +249,7 @@ describe("chain.getStorageDescendants", () => {
   });
 
   test("keeps the changes set on the initial block", async () => {
-    const { chain, hash } = await forkOf();
+    const { chain, hash } = await forkOf("absent");
     chain.setStorage(hash, {
       [mapKeys[0]!]: null,
       [mapKeys[1]!]: new Uint8Array([9]),
@@ -322,5 +353,50 @@ describe("chain.getStorageDiff", () => {
     await chain.getStorage(hash, key);
 
     expect(await diffAt(chain, key, target, base)).toBeUndefined();
+  });
+});
+
+describe("chain.getNextKey", () => {
+  test("walks the source keys across pages", async () => {
+    const { chain, calls, hash } = await forkOf("supported");
+
+    expect(await walk(chain, hash, mapPrefix)).toEqual(mapKeys);
+    expect(calls).toEqual({ keysPage: 2, descendants: 0 });
+  });
+
+  test("includes keys set on the block and skips keys deleted on it", async () => {
+    const { chain, hash } = await forkOf("supported");
+    await chain.getStorage(hash, mapKeys[3]!);
+
+    chain.setStorage(hash, {
+      [mapKey(1)]: new Uint8Array([1]),
+      [mapKeys[2]!]: null,
+      [mapKeys[3]!]: null,
+      [mapKey(KEYS_PAGE_SIZE * 4)]: new Uint8Array([1]),
+    });
+
+    expect(await walk(chain, hash, mapPrefix)).toEqual([
+      mapKeys[0]!,
+      mapKey(1),
+      mapKeys[1]!,
+      ...mapKeys.slice(4),
+      mapKey(KEYS_PAGE_SIZE * 4),
+    ]);
+  });
+
+  test("loads whole prefixes when the source can't list keys", async () => {
+    const { chain, calls, hash } = await forkOf("unsupported");
+    chain.setStorage(hash, { [mapKeys[0]!]: null });
+
+    expect(await walk(chain, hash, mapPrefix)).toEqual(mapKeys.slice(1));
+    expect(await walk(chain, hash, otherPrefix)).toEqual([`${otherPrefix}00`]);
+    expect(calls).toEqual({ keysPage: 1, descendants: 2 });
+  });
+
+  test("loads whole prefixes when the source has no key listing", async () => {
+    const { chain, calls, hash } = await forkOf("absent");
+
+    expect(await walk(chain, hash, mapPrefix)).toEqual(mapKeys);
+    expect(calls).toEqual({ keysPage: 0, descendants: 1 });
   });
 });

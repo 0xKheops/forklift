@@ -289,3 +289,48 @@ export const forEachDescendant = (
 
 const arrU8Eq = (a: Uint8Array, b: Uint8Array) =>
   a.length === b.length && a.every((v, i) => b[i] === v);
+
+const firstKeyWithValue = (
+  node: StorageNode,
+  key: Uint8Array,
+  nibbles: number
+): Uint8Array | null =>
+  node.value ? key : firstChildKeyWithValue(node, key, nibbles, 0);
+
+const firstChildKeyWithValue = (
+  node: StorageNode,
+  key: Uint8Array,
+  nibbles: number,
+  fromNibble: number
+): Uint8Array | null => {
+  for (let nibble = fromNibble; nibble < TRIE_SIZE; nibble++) {
+    const child = node.children[nibble];
+    const found =
+      child &&
+      firstKeyWithValue(child, setNibble(key, nibbles, nibble), nibbles + 1);
+    if (found) return found;
+  }
+  return null;
+};
+
+export const getNextKeyWithValue = (
+  root: StorageNode,
+  after: Uint8Array,
+  path = new Uint8Array(),
+  nibbles = 0
+): Uint8Array | null => {
+  const nibble = getNibble(after, nibbles);
+  if (nibble == null) return firstChildKeyWithValue(root, path, nibbles, 0);
+
+  const child = root.children[nibble];
+  return (
+    (child &&
+      getNextKeyWithValue(
+        child,
+        after,
+        setNibble(path, nibbles, nibble),
+        nibbles + 1
+      )) ??
+    firstChildKeyWithValue(root, path, nibbles, nibble + 1)
+  );
+};
