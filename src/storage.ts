@@ -136,7 +136,7 @@ export const deleteValue = (
   const child = root.children[nibble];
   if (!child) return root;
 
-  const newChild = deleteValue(child, key, offset + 1);
+  const newChild = deleteValue(child, key, nibbles, offset + 1);
   if (newChild === child) return root;
 
   const children = [...root.children];
