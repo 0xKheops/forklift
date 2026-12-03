@@ -117,6 +117,7 @@ export const createServer = (
       context: {
         chainHead_v1_subs: {},
         archive_v1_storage_subs: {},
+        legacy_subs: {},
       },
     };
 

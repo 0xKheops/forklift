@@ -25,6 +25,7 @@ export interface Connection {
       }
     >;
     archive_v1_storage_subs: Record<string, Subscription>;
+    legacy_subs: Record<string, { method: string; subscription: Subscription }>;
   };
 }
 
