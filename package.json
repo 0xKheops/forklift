@@ -31,7 +31,8 @@
     "forklift": "./bin/cli.js"
   },
   "scripts": {
-    "build": "papi && tsc --noEmit && rollup -c"
+    "build": "papi && tsc --noEmit && rollup -c",
+    "test": "bun test"
   },
   "devDependencies": {
     "@polkadot-labs/hdkd": "^0.0.32",

@@ -197,6 +197,22 @@ export const createChain = (
     }
   };
 
+  const isLoaded = (root: StorageNode, binKey: Uint8Array) =>
+    getNode(root, binKey, binKey.length * 2)?.value !== undefined;
+
+  const loadedBlockNode = (
+    block: Block,
+    initialBlock: Block,
+    binKey: Uint8Array
+  ) => {
+    const node =
+      getNode(block.storageRoot, binKey, binKey.length * 2) ??
+      // The initialBlock's storage might mutate as data is loaded from source
+      // and because of the immutable storage structure, newer blocks won't see that state.
+      getNode(initialBlock.storageRoot, binKey, binKey.length * 2);
+    return node?.value !== undefined ? node : null;
+  };
+
   const getStorage = async (
     hash: HexString,
     key: HexString
@@ -205,26 +221,25 @@ export const createChain = (
 
     const block = assertBlock(hash);
     const binKey = Binary.fromHex(key);
-    const node =
-      getNode(block.storageRoot, binKey, binKey.length * 2) ??
-      // The initialBlock's storage might mutate as data is loaded from source
-      // and because of the immutable storage structure, newer blocks won't see that state.
-      getNode(initialBlock.storageRoot, binKey, binKey.length * 2);
-
-    if (node?.value !== undefined) {
+    const node = loadedBlockNode(block, initialBlock, binKey);
+    if (node) {
       storageStats.hits++;
       return node;
     }
     storageStats.misses++;
 
     const sourceResult = await source.getStorage(key);
-    initialBlock.storageRoot = insertValue(
-      initialBlock.storageRoot,
-      binKey,
-      binKey.length * 2,
-      sourceResult
+    if (!isLoaded(initialBlock.storageRoot, binKey))
+      initialBlock.storageRoot = insertValue(
+        initialBlock.storageRoot,
+        binKey,
+        binKey.length * 2,
+        sourceResult
+      );
+    return (
+      loadedBlockNode(block, initialBlock, binKey) ??
+      getNode(initialBlock.storageRoot, binKey, binKey.length * 2)!
     );
-    return getNode(initialBlock.storageRoot, binKey, binKey.length * 2)!;
   };
 
   const getStorageBatch = async (
@@ -234,27 +249,9 @@ export const createChain = (
     const initialBlock = await asyncInitialBlock;
     const block = assertBlock(hash);
 
-    const keysIndexed = keys.map((key, idx) => ({ key, idx }));
-    const pending = new Array<{
-      binKey: Uint8Array;
-      key: HexString;
-      idx: number;
-    }>();
-
-    const result = keysIndexed.map(({ key, idx }) => {
-      const binKey = Binary.fromHex(key);
-      const node =
-        getNode(block.storageRoot, binKey, binKey.length * 2) ??
-        // The initialBlock's storage might mutate as data is loaded from source
-        // and because of the immutable storage structure, newer blocks won't see that state.
-        getNode(initialBlock.storageRoot, binKey, binKey.length * 2);
-
-      if (node?.value !== undefined) {
-        return node;
-      }
-      pending.push({ key, idx, binKey });
-      return null!;
-    });
+    const pending = keys
+      .map((key) => ({ key, binKey: Binary.fromHex(key) }))
+      .filter(({ binKey }) => !loadedBlockNode(block, initialBlock, binKey));
 
     if (pending.length) storageStats.misses++;
     else storageStats.hits++;
@@ -264,28 +261,75 @@ export const createChain = (
       : Promise.resolve([]));
 
     loadedResults.forEach((res, i) => {
-      const { idx, binKey } = pending[i]!;
+      const { binKey } = pending[i]!;
+      if (!isLoaded(initialBlock.storageRoot, binKey))
+        initialBlock.storageRoot = insertValue(
+          initialBlock.storageRoot,
+          binKey,
+          binKey.length * 2,
+          res
+        );
+    });
+
+    return keys.map((key) => {
+      const binKey = Binary.fromHex(key);
+      return (
+        loadedBlockNode(block, initialBlock, binKey) ??
+        getNode(initialBlock.storageRoot, binKey, binKey.length * 2)!
+      );
+    });
+  };
+
+  const loadDescendantsFromSource = async (
+    prefix: HexString
+  ): Promise<StorageNode> => {
+    const initialBlock = await asyncInitialBlock;
+    const binPrefix = Binary.fromHex(prefix);
+
+    const loadedNode = getNode(
+      initialBlock.storageRoot,
+      binPrefix,
+      binPrefix.length * 2
+    );
+    if (loadedNode?.exhaustive) {
+      storageStats.hits++;
+      return loadedNode;
+    }
+
+    storageStats.misses++;
+    const sourceDescendants = await source.getStorageDescendants(prefix);
+    for (const key in sourceDescendants) {
+      const binKey = Binary.fromHex(key);
+      if (isLoaded(initialBlock.storageRoot, binKey)) continue;
       initialBlock.storageRoot = insertValue(
         initialBlock.storageRoot,
         binKey,
         binKey.length * 2,
-        res
+        sourceDescendants[key]!
       );
-      result[idx] = getNode(
+    }
+    if (!getNode(initialBlock.storageRoot, binPrefix, binPrefix.length * 2))
+      initialBlock.storageRoot = insertValue(
         initialBlock.storageRoot,
-        binKey,
-        binKey.length * 2
-      )!;
-    });
-
-    return result;
+        binPrefix,
+        binPrefix.length * 2,
+        null
+      );
+    const rootNode = getNode(
+      initialBlock.storageRoot,
+      binPrefix,
+      binPrefix.length * 2
+    )!;
+    rootNode.exhaustive = true;
+    forEachDescendant(rootNode, (node) => (node.exhaustive = true));
+    return rootNode;
   };
 
   const getStorageDescendants = async (
     hash: HexString,
     prefix: HexString
   ): Promise<Record<HexString, StorageNode>> => {
-    const initialBlock = await asyncInitialBlock;
+    await asyncInitialBlock;
     const block = assertBlock(hash);
     const binPrefix = Binary.fromHex(prefix);
 
@@ -298,51 +342,16 @@ export const createChain = (
           )
         : {};
 
-    const blockNode = getNode(
-      block.storageRoot,
-      binPrefix,
-      binPrefix.length * 2
-    );
-    if (blockNode?.exhaustive) {
+    const getBlockNode = () =>
+      getNode(block.storageRoot, binPrefix, binPrefix.length * 2);
+    const cachedNode = getBlockNode();
+    if (cachedNode?.exhaustive) {
       storageStats.hits++;
-      return getNodeDescendants(blockNode);
+      return getNodeDescendants(cachedNode);
     }
 
-    let rootNode = getNode(
-      initialBlock.storageRoot,
-      binPrefix,
-      binPrefix.length * 2
-    );
-    if (!rootNode?.exhaustive) {
-      storageStats.misses++;
-      const sourceDescendants = await source.getStorageDescendants(prefix);
-      if (!Object.keys(sourceDescendants).length)
-        initialBlock.storageRoot = insertValue(
-          initialBlock.storageRoot,
-          binPrefix,
-          binPrefix.length * 2,
-          null
-        );
-      for (const key in sourceDescendants) {
-        const binKey = Binary.fromHex(key);
-        initialBlock.storageRoot = insertValue(
-          initialBlock.storageRoot,
-          binKey,
-          binKey.length * 2,
-          sourceDescendants[key]!
-        );
-      }
-      // mark node as exhaustive
-      rootNode = getNode(
-        initialBlock.storageRoot,
-        binPrefix,
-        binPrefix.length * 2
-      )!;
-      rootNode.exhaustive = true;
-      forEachDescendant(rootNode, (node) => (node.exhaustive = true));
-    } else {
-      storageStats.hits++;
-    }
+    const rootNode = await loadDescendantsFromSource(prefix);
+    const blockNode = getBlockNode();
 
     // There's a temptation to propagate this exhaustive to the blockNode
     // but then it could mess up storage diffs.
@@ -391,18 +400,22 @@ export const createChain = (
       (await asyncInitialBlock).storageRoot,
       target.storageRoot
     );
-    const prevs = Object.fromEntries(
-      getDescendantNodes(diff.prev, new Uint8Array(), 0).map(
-        ({ key, node }) => [Binary.toHex(key), node.value]
-      )
-    );
+    const softDeletedKeys = (node: StorageNode) =>
+      getSoftDeletedDescendantKeys(node, new Uint8Array(), 0).map(Binary.toHex);
+    const prevs = Object.fromEntries([
+      ...softDeletedKeys(diff.prev).map((key) => [key, null] as const),
+      ...getDescendantNodes(diff.prev, new Uint8Array(), 0).map(
+        ({ key, node }) => [Binary.toHex(key), node.value] as const
+      ),
+    ]);
 
     const inserts = getDescendantNodes(diff.insert, new Uint8Array(), 0).map(
       ({ key, node }) => [Binary.toHex(key), node.value!] as const
     );
-    const deletes = diff.deleteValues.map(
-      ({ key }) => [Binary.toHex(key), null] as const
-    );
+    const deletes = [
+      ...softDeletedKeys(diff.insert),
+      ...diff.deleteValues.map(({ key }) => Binary.toHex(key)),
+    ].map((key) => [key, null] as const);
 
     return Object.fromEntries(
       [...inserts, ...deletes].map(([key, value]) => [

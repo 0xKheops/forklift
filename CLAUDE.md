@@ -61,7 +61,7 @@ interface StorageNode {
 
 - `createRoot()` — create empty trie
 - `insertValue(root, key, nibbles, value)` — returns new trie with value inserted
-- `deleteValue(root, key, nibbles)` — soft delete (sets value to null, doesn't remove node)
+- `deleteValue(root, key, nibbles)` — soft delete: leaves a `null` value at the key, creating the node when the key was never loaded, so later reads don't fall back to the source
 - `getNode(root, key, nibbles)` — traverse to node at key
 - `getDiff(base, initialRoot, other)` — compute storage diff between two tries
 - `getDescendantNodes(node, prefix, nibbles)` — get all nodes with values under a prefix
@@ -134,6 +134,7 @@ interface Chain {
 - The `initialBlock.storageRoot` is mutated as data loads from source
 - Newer blocks check both their own trie AND initialBlock's trie (for newly loaded data)
 - `setStorage` directly modifies a block's storageRoot (for staging changes); `null` values trigger soft-deletes
+- Loading descendants from the source never overwrites values already in `initialBlock.storageRoot`, so `setStorage` changes on the initial block survive
 - `Chain.newBlock` takes a `type` and a `CreateBlockParams` (parent, transactions, xcm, storage, disableOnIdle, unsafeBlockHeight); `storage` overrides are applied to the parent trie before block execution so the runtime sees them
 - `changeFinalized` validates the block is a descendant of current finalized, updates best if needed
 - `changeBest` validates the block is a descendant of finalized
@@ -141,6 +142,7 @@ interface Chain {
 - `newBlocks$` emits block hashes as they're added (used by RPC subscriptions)
 - `getBlock` provides synchronous access to loaded blocks
 - `getStorageDiff` compares against parent by default, or a specified `baseHash`
+- `getStorageDiff` reports every deleted key, including keys never loaded from source; `prev: undefined` means the previous value is unknown, `prev: null` means the key was absent
 - No block pruning — forklift is for short-lived test scenarios, not long-running nodes
 - `hrmpChannels` holds para IDs that this chain has open outbound HRMP channels to; injected into `set_validation_data` relay proof every block so the runtime allows outbound XCM
 
