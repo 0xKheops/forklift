@@ -8,19 +8,20 @@ import {
   type UnifiedMetadata,
 } from "@polkadot-api/substrate-bindings";
 import { describe, expect, test } from "bun:test";
-import type { HexString } from "polkadot-api";
+import { Binary, type HexString } from "polkadot-api";
 import { subMapPrefixes } from "./storage-layout";
 
-const relayMetadata = async () =>
+const metadataOf = async (chain: "relay" | "parachain") =>
   unifyMetadata(
     decAnyMetadata(
       new Uint8Array(
         await Bun.file(
-          new URL("../.papi/metadata/relay.scale", import.meta.url)
+          new URL(`../.papi/metadata/${chain}.scale`, import.meta.url)
         ).arrayBuffer()
       )
     )
   );
+const relayMetadata = () => metadataOf("relay");
 
 const layoutOf = (metadata: UnifiedMetadata) => {
   const lookup = getLookupFn(metadata);
@@ -72,6 +73,72 @@ describe("subMapPrefixes", () => {
     expect(subMapPrefixOf(storageKey("Staking", "ErasStakers", 7, alice))).toBe(
       storageKey("Staking", "ErasStakers", 7)
     );
+  });
+
+  test.each([
+    [
+      "relay",
+      "MessageQueue",
+      "Pages",
+      [{ type: "Ump", value: { type: "Para", value: 1000 } }, 3],
+    ],
+    [
+      "relay",
+      "XcmPallet",
+      "SupportedVersion",
+      [0, { type: "V5", value: { parents: 1, interior: { type: "Here" } } }],
+    ],
+    [
+      "relay",
+      "Offences",
+      "ConcurrentReportsIndex",
+      [`0x${"01".repeat(16)}`, Binary.toHex(Binary.fromText("offence"))],
+    ],
+    [
+      "parachain",
+      "ForeignAssets",
+      "Account",
+      [{ parents: 1, interior: { type: "Here" } }, alice],
+    ],
+    [
+      "parachain",
+      "Uniques",
+      "Attribute",
+      [7, 3, Binary.toHex(Binary.fromText("colour"))],
+    ],
+  ] as const)(
+    "drops the last variable length key part of %s %s.%s",
+    async (chain, pallet, item, args) => {
+      const { subMapPrefixOf, storageKey } = layoutOf(await metadataOf(chain));
+
+      expect(subMapPrefixOf(storageKey(pallet, item, ...args))).toBe(
+        storageKey(pallet, item, ...args.slice(0, -1))
+      );
+    }
+  );
+
+  test("measures a string key part by the bytes it takes", async () => {
+    const metadata = await relayMetadata();
+    const strType = metadata.lookup.find(
+      ({ def }) => def.tag === "primitive" && def.value.tag === "str"
+    )!;
+    const erasStakers = metadata.pallets
+      .find(({ name }) => name === "Staking")!
+      .storage!.items.find(({ name }) => name === "ErasStakers")!;
+    if (erasStakers.type.tag !== "map") throw new Error("not a map");
+    const keyType = metadata.lookup[erasStakers.type.value.key]!;
+    if (keyType.def.tag !== "tuple") throw new Error("not a tuple");
+    keyType.def.value[0] = strType.id;
+    erasStakers.type.value.hashers = [
+      { tag: "Blake2128Concat" },
+      { tag: "Blake2128Concat" },
+    ] as never;
+    const { subMapPrefixOf, storageKey } = layoutOf(metadata);
+    const name = "\uFEFFera";
+
+    expect(
+      subMapPrefixOf(storageKey("Staking", "ErasStakers", name, alice))
+    ).toBe(storageKey("Staking", "ErasStakers", name));
   });
 
   test("has no sub-map for keys of single key maps and plain values", async () => {

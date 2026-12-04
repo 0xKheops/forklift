@@ -209,7 +209,7 @@ Metadata-driven dynamic codec building. Fetches and caches runtime metadata per 
 - `getCallCodec(block, pallet, api)` — build codec for a runtime API call
 - `getCallData(block, pallet, tx, params)` — encode call data (pallet index + encoded args)
 - `getExtrinsicDecoder(block)` — get an extrinsic decoder using `@polkadot-api/tx-utils`
-- `getSubMapPrefixes(block)` — the block's `SubMapPrefixOf`: for a key of a map with two or more key parts, the key without its last part. Built by `subMapPrefixes(lookup)` (`src/storage-layout.ts`) from each map's hashers: opaque ones (`Blake2_128`, `Twox128`: 16 bytes; `Blake2_256`, `Twox256`: 32) have a fixed length, the concat ones (`Blake2_128Concat`: 16, `Twox64Concat`: 8, `Identity`: 0) are followed by the key part's SCALE encoding, whose length comes from decoding it with the key type's codec. Keys that don't fit the layout have no sub-map
+- `getSubMapPrefixes(block)` — the block's `SubMapPrefixOf`: for a key of a map with two or more key parts, the key without its last part. Built by `subMapPrefixes(lookup)` (`src/storage-layout.ts`) from each map's hashers: opaque ones (`Blake2_128`, `Twox128`: 16 bytes; `Blake2_256`, `Twox256`: 32) have a fixed length, the concat ones (`Blake2_128Concat`: 16, `Twox64Concat`: 8, `Identity`: 0) are followed by the key part's SCALE encoding, whose length is the number of bytes the key type's codec reads when decoding it (re-encoding the decoded value can give another length, as for a String starting with U+FEFF). Keys that don't fit the layout have no sub-map
 - `unsignedExtrinsic(callData)` — wrap call data as a bare (unsigned) extrinsic
 
 ### Forklift (`src/forklift.ts`)

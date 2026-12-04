@@ -2,7 +2,12 @@ import {
   getLookupCodecBuilder,
   type MetadataLookup,
 } from "@polkadot-api/metadata-builders";
-import { Twox128, type Codec } from "@polkadot-api/substrate-bindings";
+import {
+  createDecoder,
+  Twox128,
+  type Codec,
+  type Decoder,
+} from "@polkadot-api/substrate-bindings";
 import { mergeUint8 } from "polkadot-api/utils";
 import { Binary, type HexString } from "polkadot-api";
 
@@ -10,7 +15,7 @@ export type SubMapPrefixOf = (key: HexString) => HexString | null;
 
 type KeyPart =
   | { hash: "opaque"; bytes: number }
-  | { hash: "concat"; bytes: number; key: Codec<unknown> };
+  | { hash: "concat"; bytes: number; keyLength: Decoder<number> };
 
 const OPAQUE_HASH_BYTES: Record<string, number> = {
   Blake2128: 16,
@@ -25,11 +30,18 @@ const CONCAT_HASH_BYTES: Record<string, number> = {
 };
 const ITEM_PREFIX_BYTES = 32;
 
-const keyPartLength = (part: KeyPart, rest: Uint8Array) => {
-  if (part.hash === "opaque") return part.bytes;
-  const encodedKey = rest.subarray(part.bytes);
-  return part.bytes + part.key.enc(part.key.dec(encodedKey)).length;
-};
+type BytesWithReadPosition = Uint8Array & { i: number };
+
+const decodedLength = (codec: Codec<unknown>): Decoder<number> =>
+  createDecoder((bytes) => {
+    codec.dec(bytes);
+    return (bytes as BytesWithReadPosition).i;
+  });
+
+const keyPartLength = (part: KeyPart, rest: Uint8Array) =>
+  part.hash === "opaque"
+    ? part.bytes
+    : part.bytes + part.keyLength(rest.slice(part.bytes));
 
 const mapKeyParts = (
   lookup: MetadataLookup,
@@ -53,7 +65,7 @@ const mapKeyParts = (
       return {
         hash: "concat",
         bytes: CONCAT_HASH_BYTES[tag]!,
-        key: buildCodec(typeIds[i]!),
+        keyLength: decodedLength(buildCodec(typeIds[i]!)),
       };
     return null;
   });
