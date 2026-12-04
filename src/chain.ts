@@ -277,7 +277,9 @@ export const createChain = (
 
   const readFromSourceInBulk = (initialBlock: Block, keys: HexString[]) => {
     for (const bulk of chunk(unreadKeys(keys), SOURCE_VALUES_PER_BULK_READ)) {
-      const values = source.getStorageBatch(bulk);
+      const values = new Promise<(Uint8Array | null)[]>((resolve) =>
+        resolve(source.getStorageBatch(bulk))
+      );
       bulk.forEach((key, i) =>
         storeWhenRead(
           initialBlock,
