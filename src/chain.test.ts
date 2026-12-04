@@ -620,6 +620,16 @@ describe("chain.getStorage of sub-map entries", () => {
     expect(readKeys).toEqual([]);
   });
 
+  test("counts a key named twice in a batch as one read into its sub-map", async () => {
+    const { chain, hash, calls, readKeys } = await subMapFork();
+
+    await chain.getStorageBatch(hash, [first, first]);
+    await letBackgroundWorkRun();
+
+    expect(readKeys).toEqual([first]);
+    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 1 });
+  });
+
   test("loads a sub-map larger than one key page in bulk", async () => {
     const { calls, readKeys, read } = await subMapFork();
     const keys = subMapKeys(multiPage, KEYS_PAGE_SIZE + 5);

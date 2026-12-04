@@ -341,7 +341,7 @@ export const createChain = (
 
   const subMapsToLoad = (keys: HexString[]) => {
     const prefixes = new Set<HexString>();
-    for (const key of keys) {
+    for (const key of new Set(keys)) {
       const prefix = subMapPrefixOf(key);
       if (!prefix) continue;
       const misses =
