@@ -16,8 +16,10 @@ import {
 } from "./block-builder/create-block";
 import { setBlockMeta } from "./codecs";
 import type { Executor } from "./executor/interface";
+import { chunk, limitConcurrency } from "./map-concurrently";
 import { KeysPageUnsupportedError, type Source } from "./source";
-import { createSourceKeys } from "./source-keys";
+import { createSourceKeys, KEYS_PAGE_SIZE } from "./source-keys";
+import type { SubMapPrefixOf } from "./storage-layout";
 import {
   createRoot,
   deleteValue,
@@ -80,10 +82,15 @@ export interface Chain {
 
 const CODE_KEY: HexString = "0x3a636f6465"; // hex-encoded ":code"
 
+export interface ChainOptions {
+  subMapPrefixes?: (initialBlock: Block) => Promise<SubMapPrefixOf>;
+}
+
 export const createChain = (
   source: Source,
   executor: Executor,
-  logger: Logger
+  logger: Logger,
+  options: ChainOptions = {}
 ): Chain => {
   const log = logger.child({ module: "chain" });
   const blocks$ = new BehaviorSubject<Record<HexString, Block>>({});
@@ -221,14 +228,54 @@ export const createChain = (
   };
 
   const SOURCE_READS_PER_CALL = 64;
-  const pendingSourceReads = new Map<HexString, Promise<void>>();
+  const SOURCE_VALUES_PER_BULK_READ = 200;
+  interface PendingSourceRead {
+    stored: Promise<void>;
+    inBulk: boolean;
+  }
+  const pendingSourceReads = new Map<HexString, PendingSourceRead>();
+  const unreadKeys = (keys: HexString[]) =>
+    [...new Set(keys)].filter((key) => !pendingSourceReads.has(key));
+  const keysWithoutOwnRead = (keys: HexString[]) =>
+    [...new Set(keys)].filter(
+      (key) => pendingSourceReads.get(key)?.inBulk ?? true
+    );
+  const storeWhenRead = (
+    initialBlock: Block,
+    key: HexString,
+    value: Promise<Uint8Array | null>,
+    inBulk: boolean
+  ) => {
+    const binKey = Binary.fromHex(key);
+    const stored = value.then((loaded) => {
+      if (!isLoaded(initialBlock.storageRoot, binKey))
+        initialBlock.storageRoot = insertValue(
+          initialBlock.storageRoot,
+          binKey,
+          binKey.length * 2,
+          loaded
+        );
+    });
+    const bulkRead = pendingSourceReads.get(key);
+    const pending: PendingSourceRead = {
+      stored: bulkRead
+        ? Promise.race([bulkRead.stored.catch(() => stored), stored])
+        : stored,
+      inBulk,
+    };
+    const forget = () => {
+      if (pendingSourceReads.get(key) === pending)
+        pendingSourceReads.delete(key);
+    };
+    pending.stored.then(forget, forget);
+    pendingSourceReads.set(key, pending);
+  };
+  const sourceReadsOf = (keys: HexString[]) =>
+    Promise.all(keys.map((key) => pendingSourceReads.get(key)?.stored));
+
   const readFromSource = (initialBlock: Block, keys: HexString[]) => {
-    const unread = [...new Set(keys)].filter(
-      (key) => !pendingSourceReads.has(key)
-    );
-    const values = unread.map(() =>
-      Promise.withResolvers<Uint8Array | null>()
-    );
+    const unread = keysWithoutOwnRead(keys);
+    const values = unread.map(() => Promise.withResolvers<Uint8Array | null>());
     let nextRead = 0;
     const readInTurn = async () => {
       while (nextRead < unread.length) {
@@ -241,22 +288,33 @@ export const createChain = (
     for (let i = 0; i < Math.min(SOURCE_READS_PER_CALL, unread.length); i++)
       readInTurn();
 
-    unread.forEach((key, i) => {
-      const binKey = Binary.fromHex(key);
-      const read = values[i]!.promise
-        .then((loaded) => {
-          if (!isLoaded(initialBlock.storageRoot, binKey))
-            initialBlock.storageRoot = insertValue(
-              initialBlock.storageRoot,
-              binKey,
-              binKey.length * 2,
-              loaded
-            );
-        })
-        .finally(() => pendingSourceReads.delete(key));
-      pendingSourceReads.set(key, read);
-    });
-    return Promise.all(keys.map((key) => pendingSourceReads.get(key)));
+    unread.forEach((key, i) =>
+      storeWhenRead(initialBlock, key, values[i]!.promise, false)
+    );
+    return sourceReadsOf(keys);
+  };
+
+  const singleReadsAfterFailedBulkRead = limitConcurrency(
+    SOURCE_READS_PER_CALL
+  );
+  const readFromSourceInBulk = (initialBlock: Block, keys: HexString[]) => {
+    for (const bulk of chunk(unreadKeys(keys), SOURCE_VALUES_PER_BULK_READ)) {
+      const values = new Promise<(Uint8Array | null)[]>((resolve) =>
+        resolve(source.getStorageBatch(bulk))
+      );
+      bulk.forEach((key, i) =>
+        storeWhenRead(
+          initialBlock,
+          key,
+          values.then(
+            (values) => values[i]!,
+            () => singleReadsAfterFailedBulkRead(() => source.getStorage(key))
+          ),
+          true
+        )
+      );
+    }
+    return sourceReadsOf(keys);
   };
 
   const STORAGE_ITEM_PREFIX_BYTES = 32;
@@ -264,6 +322,18 @@ export const createChain = (
     const prefix = key.slice(0, 2 + 2 * STORAGE_ITEM_PREFIX_BYTES) as HexString;
     return prefix === key ? null : prefix;
   };
+
+  let subMapPrefixOf: SubMapPrefixOf = () => null;
+  if (options.subMapPrefixes)
+    asyncInitialBlock.then(options.subMapPrefixes).then(
+      (prefixes) => (subMapPrefixOf = prefixes),
+      (error) => log.warn(error, "loading sub-maps whole is off")
+    );
+
+  const isUnderLoadedPrefix = (root: StorageNode, key: HexString) =>
+    [storageItemPrefixOf(key), subMapPrefixOf(key)].some(
+      (prefix) => prefix !== null && isExhaustive(root, prefix)
+    );
 
   const loadPrefixFromOneKeyPage = async (
     initialBlock: Block,
@@ -289,14 +359,46 @@ export const createChain = (
     );
   };
 
+  const SUB_MAP_MISSES_BEFORE_LOAD = 2;
+  const SUB_MAP_MAX_KEYS = 10 * KEYS_PAGE_SIZE;
+  const subMapMisses = new Map<HexString, number>();
+  const subMapLoads = new Map<HexString, Promise<void>>();
+
+  const subMapsToLoad = (keys: HexString[]) => {
+    const prefixes = new Set<HexString>();
+    for (const key of new Set(keys)) {
+      const prefix = subMapPrefixOf(key);
+      if (!prefix) continue;
+      const misses =
+        (subMapMisses.get(prefix) ?? 0) + (pendingSourceReads.has(key) ? 0 : 1);
+      subMapMisses.set(prefix, misses);
+      if (misses >= SUB_MAP_MISSES_BEFORE_LOAD) prefixes.add(prefix);
+    }
+    return [...prefixes];
+  };
+
+  const loadSubMap = (initialBlock: Block, prefix: HexString) => {
+    const pending = subMapLoads.get(prefix);
+    if (pending) return pending;
+    const load = (async () => {
+      if (!sourceKeys || isUnderLoadedPrefix(initialBlock.storageRoot, prefix))
+        return;
+      const keys = await sourceKeys.keysUnder(prefix, SUB_MAP_MAX_KEYS);
+      if (keys) await loadWholePrefixValues(prefix, keys);
+    })().catch((error) => {
+      if (!stopListingKeysIfUnsupported(error))
+        log.debug(error, "loading the sub-map failed");
+    });
+    subMapLoads.set(prefix, load);
+    return load;
+  };
+
   const loadFromSource = async (initialBlock: Block, keys: HexString[]) => {
     const unknownKeys = () =>
       keys.filter((key) => {
         const binKey = Binary.fromHex(key);
         if (isLoaded(initialBlock.storageRoot, binKey)) return false;
-        const itemPrefix = storageItemPrefixOf(key);
-        if (!itemPrefix || !isExhaustive(initialBlock.storageRoot, itemPrefix))
-          return true;
+        if (!isUnderLoadedPrefix(initialBlock.storageRoot, key)) return true;
         initialBlock.storageRoot = insertValue(
           initialBlock.storageRoot,
           binKey,
@@ -308,11 +410,14 @@ export const createChain = (
 
     const unknown = unknownKeys();
     if (!unknown.length) return;
+    const subMaps = subMapsToLoad(unknown);
     const ownRead = readFromSource(initialBlock, unknown);
-    const itemLoad = loadSmallStorageItems(initialBlock, unknown).then(() =>
-      unknownKeys().length ? ownRead : undefined
-    );
-    await Promise.race([ownRead, itemLoad]);
+    const prefixLoads = loadSmallStorageItems(initialBlock, unknown)
+      .then(() =>
+        Promise.all(subMaps.map((prefix) => loadSubMap(initialBlock, prefix)))
+      )
+      .then(() => (unknownKeys().length ? ownRead : undefined));
+    await Promise.race([ownRead, prefixLoads]);
   };
 
   const getStorage = async (
@@ -444,7 +549,10 @@ export const createChain = (
   ) => {
     const initialBlock = await asyncInitialBlock;
     const keysWithPrefix = keys[0] === prefix ? keys : [prefix, ...keys];
-    await readFromSource(
+    const read = subMapLoads.has(prefix)
+      ? readFromSourceInBulk
+      : readFromSource;
+    await read(
       initialBlock,
       keysWithPrefix.filter(
         (key) => !isLoaded(initialBlock.storageRoot, Binary.fromHex(key))

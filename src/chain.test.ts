@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import pino from "pino";
 import { Binary, type HexString } from "polkadot-api";
 import { firstValueFrom } from "rxjs";
-import { createChain, type Chain } from "./chain";
+import { createChain, type Chain, type ChainOptions } from "./chain";
 import type { Executor, RuntimeVersion } from "./executor/interface";
 import { KeysPageUnsupportedError, type Source } from "./source";
 import { KEYS_PAGE_SIZE } from "./source-keys";
@@ -21,8 +21,12 @@ const hashedKey = (prefix: HexString, i: number): HexString =>
 const smallPrefix: HexString = `0x${"cc".repeat(32)}`;
 const smallKeys = [1, 2, 3].map((i): HexString => `${smallPrefix}0${i}`);
 
-const memorySource = (keysPage: "supported" | "unsupported" | "absent") => {
+const memorySource = (
+  keysPage: "supported" | "unsupported" | "absent",
+  extraKeys: HexString[] = []
+) => {
   const storage = new Map<HexString, Uint8Array>([
+    ...extraKeys.map((key) => [key, Binary.fromText(key)] as const),
     ["0x3a636f6465", new Uint8Array([0])],
     ...mapKeys.map((key) => [key, Binary.fromText(key)] as const),
     [`${otherPrefix}00`, new Uint8Array([1])],
@@ -525,6 +529,305 @@ describe("chain.getStorage of storage item entries", () => {
     );
     expect(failure).toBe("source read failed");
   }, 1000);
+});
+
+describe("chain.getStorage of sub-map entries", () => {
+  const bigItemPrefix: HexString = `0x${"ee".repeat(32)}`;
+  const subMap = (id: number): HexString =>
+    `${bigItemPrefix}${id.toString(16).padStart(2, "0")}`;
+  const subMapKey = (id: number, i: number): HexString =>
+    `${subMap(id)}${i.toString(16).padStart(4, "0")}`;
+  const subMapKeys = (id: number, count: number) =>
+    Array.from({ length: count }, (_, i) => subMapKey(id, i * 2 + 2));
+  const SUB_MAP_KEY_LIMIT = 10 * KEYS_PAGE_SIZE;
+  const [small, multiPage, huge] = [1, 2, 3];
+  const sourceKeys = [
+    ...subMapKeys(small, 3),
+    ...subMapKeys(multiPage, KEYS_PAGE_SIZE + 5),
+    ...subMapKeys(huge, SUB_MAP_KEY_LIMIT + 1),
+  ];
+  const subMapPrefixOf = (key: HexString) =>
+    key.startsWith(bigItemPrefix) && key.length === subMapKey(0, 0).length
+      ? (key.slice(0, subMap(0).length) as HexString)
+      : null;
+  const sourceValue = (key: HexString) => Binary.fromText(key);
+  const absentKey = subMapKey(small, 1);
+  const [first, second, third] = subMapKeys(small, 3) as [
+    HexString,
+    HexString,
+    HexString,
+  ];
+
+  const subMapFork = async (
+    keysPage: "supported" | "unsupported" | "absent" = "supported",
+    changeSource: (source: Source) => void = () => {},
+    options: ChainOptions = { subMapPrefixes: async () => subMapPrefixOf }
+  ) => {
+    const { source, calls, readKeys } = memorySource(keysPage, sourceKeys);
+    changeSource(source);
+    const chain = createChain(
+      source,
+      idleExecutor,
+      pino({ level: "silent" }),
+      options
+    );
+    const hash = await firstValueFrom(chain.finalized$);
+    await letBackgroundWorkRun();
+    Object.assign(calls, { keysPage: 0, descendants: 0, valueRequests: 0 });
+    readKeys.length = 0;
+    const read = async (key: HexString) => {
+      const { value } = await chain.getStorage(hash, key);
+      await letBackgroundWorkRun();
+      return value;
+    };
+    return { chain, hash, calls, readKeys, read };
+  };
+
+  test("loads a sub-map whole on the second read into it", async () => {
+    const { calls, readKeys, read } = await subMapFork();
+
+    const values = [];
+    for (const key of [first, second, third, absentKey])
+      values.push(await read(key));
+
+    expect(values).toEqual([
+      sourceValue(first),
+      sourceValue(second),
+      sourceValue(third),
+      null,
+    ]);
+    expect(readKeys.toSorted()).toEqual([subMap(small), first, second, third]);
+    expect(calls).toEqual({ keysPage: 2, descendants: 0, valueRequests: 3 });
+  });
+
+  test("reads a single key on the first read into a sub-map", async () => {
+    const { calls, readKeys, read } = await subMapFork();
+
+    await read(first);
+
+    expect(readKeys).toEqual([first]);
+    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 1 });
+  });
+
+  test("loads a sub-map whole from a batch read of two of its keys", async () => {
+    const { chain, hash, readKeys, read } = await subMapFork();
+
+    await chain.getStorageBatch(hash, [first, second]);
+    await letBackgroundWorkRun();
+    readKeys.length = 0;
+
+    expect(await read(third)).toEqual(sourceValue(third));
+    expect(readKeys).toEqual([]);
+  });
+
+  test("counts a key named twice in a batch as one read into its sub-map", async () => {
+    const { chain, hash, calls, readKeys } = await subMapFork();
+
+    await chain.getStorageBatch(hash, [first, first]);
+    await letBackgroundWorkRun();
+
+    expect(readKeys).toEqual([first]);
+    expect(calls).toEqual({ keysPage: 1, descendants: 0, valueRequests: 1 });
+  });
+
+  test("loads a sub-map larger than one key page in bulk", async () => {
+    const { calls, readKeys, read } = await subMapFork();
+    const keys = subMapKeys(multiPage, KEYS_PAGE_SIZE + 5);
+
+    await read(keys[0]!);
+    await read(keys[1]!);
+    const sourceReads = { ...calls };
+    readKeys.length = 0;
+    const values = [];
+    for (const key of keys) values.push(await read(key));
+
+    expect(values).toEqual(keys.map(sourceValue));
+    expect(readKeys).toEqual([]);
+    expect(sourceReads).toEqual({
+      keysPage: 3,
+      descendants: 0,
+      valueRequests: 2 + Math.ceil((KEYS_PAGE_SIZE + 4) / 200),
+    });
+  });
+
+  test("reads single keys of a sub-map larger than ten key pages", async () => {
+    const { readKeys, read } = await subMapFork();
+    const keys = subMapKeys(huge, 3);
+
+    for (const key of keys) await read(key);
+
+    expect(readKeys).toEqual(keys);
+  });
+
+  const holdBulkReads = (source: Source) => {
+    const started = Promise.withResolvers<void>();
+    const outcome = Promise.withResolvers<void>();
+    const { getStorageBatch } = source;
+    source.getStorageBatch = async (keys) => {
+      started.resolve();
+      await outcome.promise;
+      return getStorageBatch(keys);
+    };
+    return {
+      started: started.promise,
+      release: () => outcome.resolve(),
+      fail: () => outcome.reject(new Error("bulk read failed")),
+    };
+  };
+
+  const subMapForkWithHeldBulkReads = async (
+    changeSource: (source: Source) => void = () => {}
+  ) => {
+    let bulk!: ReturnType<typeof holdBulkReads>;
+    const fork = await subMapFork("supported", (source) => {
+      bulk = holdBulkReads(source);
+      changeSource(source);
+    });
+    await fork.read(first);
+    await fork.read(second);
+    await bulk.started;
+    return { ...fork, bulk };
+  };
+
+  test("keeps a value written while the sub-map load is pending", async () => {
+    const { chain, hash, read, bulk } = await subMapForkWithHeldBulkReads();
+    const written = new Uint8Array([9]);
+    chain.setStorage(hash, { [third]: written });
+    bulk.release();
+    await letBackgroundWorkRun();
+
+    expect(await read(third)).toEqual(written);
+  });
+
+  test("answers a read that waits on a failed sub-map load", async () => {
+    const { chain, hash, bulk } = await subMapForkWithHeldBulkReads();
+    const pending = chain.getStorage(hash, third);
+    await letBackgroundWorkRun();
+    bulk.fail();
+
+    expect((await pending).value).toEqual(sourceValue(third));
+  }, 1000);
+
+  test("answers a read whose own request outlives a failed sub-map load", async () => {
+    const ownRead = Promise.withResolvers<void>();
+    let readsOfThird = 0;
+    const { chain, hash, bulk } = await subMapForkWithHeldBulkReads(
+      (source) => {
+        const { getStorage } = source;
+        source.getStorage = async (key) => {
+          if (key !== third) return getStorage(key);
+          readsOfThird++;
+          if (readsOfThird > 1) throw new Error("fallback read failed");
+          await ownRead.promise;
+          return getStorage(key);
+        };
+      }
+    );
+    const pending = chain.getStorage(hash, third);
+    await letBackgroundWorkRun();
+    bulk.fail();
+    await letBackgroundWorkRun();
+    ownRead.resolve();
+
+    expect((await pending).value).toEqual(sourceValue(third));
+    expect(readsOfThird).toBe(2);
+  }, 1000);
+
+  test("answers a read into a sub-map while its bulk read stalls", async () => {
+    const { readKeys, read, bulk } = await subMapForkWithHeldBulkReads();
+    readKeys.length = 0;
+
+    expect(await Promise.all([read(third), read(third)])).toEqual([
+      sourceValue(third),
+      sourceValue(third),
+    ]);
+    expect(readKeys).toEqual([third]);
+
+    bulk.release();
+    await letBackgroundWorkRun();
+    readKeys.length = 0;
+    expect(await read(absentKey)).toBeNull();
+    expect(readKeys).toEqual([]);
+  }, 1000);
+
+  test("loads a sub-map with single reads when its bulk read throws", async () => {
+    const { read, readKeys } = await subMapFork("supported", (source) => {
+      source.getStorageBatch = () => {
+        throw new Error("bulk reads unsupported");
+      };
+    });
+    await read(first);
+    await read(second);
+    readKeys.length = 0;
+
+    expect(await read(third)).toEqual(sourceValue(third));
+    expect(await read(absentKey)).toBeNull();
+    expect(readKeys).toEqual([]);
+  });
+
+  test("keeps at most 64 single reads in flight when the bulk reads of a sub-map fail", async () => {
+    const keys = subMapKeys(multiPage, KEYS_PAGE_SIZE + 5);
+    const reads = { inFlight: 0, maxInFlight: 0, done: 0 };
+    const { read, readKeys } = await subMapFork("supported", (source) => {
+      const { getStorage } = source;
+      source.getStorageBatch = async () => {
+        throw new Error("bulk read failed");
+      };
+      source.getStorage = async (key) => {
+        if (key === keys[0] || key === keys[1]) return getStorage(key);
+        reads.maxInFlight = Math.max(reads.maxInFlight, ++reads.inFlight);
+        await Bun.sleep(1);
+        reads.inFlight--;
+        reads.done++;
+        return getStorage(key);
+      };
+    });
+
+    await read(keys[0]!);
+    await read(keys[1]!);
+    while (reads.done < keys.length - 1) await Bun.sleep(1);
+    readKeys.length = 0;
+    const values = [];
+    for (const key of keys) values.push(await read(key));
+
+    expect(values).toEqual(keys.map(sourceValue));
+    expect(readKeys).toEqual([]);
+    expect(reads.maxInFlight).toBe(64);
+  });
+
+  test("answers a read into a sub-map while its key listing stalls", async () => {
+    const { read } = await subMapFork("supported", (source) => {
+      const { getKeysPage } = source;
+      source.getKeysPage = (prefix, startKey, count) =>
+        prefix === subMap(small)
+          ? new Promise(() => {})
+          : getKeysPage!(prefix, startKey, count);
+    });
+
+    await read(first);
+    expect(await read(second)).toEqual(sourceValue(second));
+    expect(await read(third)).toEqual(sourceValue(third));
+  }, 1000);
+
+  test.each(["unsupported", "absent"] as const)(
+    "reads single keys of sub-maps when the source can't list keys (key listing %s)",
+    async (keysPage) => {
+      const { calls, readKeys, read } = await subMapFork(keysPage);
+
+      for (const key of [first, second, third]) await read(key);
+
+      expect(readKeys).toEqual([first, second, third]);
+      expect(calls.descendants).toBe(0);
+    }
+  );
+
+  test("reads single keys of sub-maps without a storage layout", async () => {
+    const { readKeys, read } = await subMapFork("supported", () => {}, {});
+
+    for (const key of [first, second, third]) await read(key);
+
+    expect(readKeys).toEqual([first, second, third]);
+  });
 });
 
 describe("chain.getStorageDescendants", () => {
