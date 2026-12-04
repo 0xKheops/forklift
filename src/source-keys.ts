@@ -76,8 +76,8 @@ export const createSourceKeys = (
       for (let after = prefix; ;) {
         const page = await pageAfter(prefix, after);
         keys.push(...page.keys.slice(firstIndexAfter(page.keys, after)));
-        if (page.reachesEnd) return keys;
         if (keys.length >= maxKeys) return null;
+        if (page.reachesEnd) return keys;
         after = page.keys.at(-1)!;
       }
     },

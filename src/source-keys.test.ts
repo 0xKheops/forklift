@@ -80,7 +80,7 @@ describe("createSourceKeys", () => {
     const { requests, sourceKeys } = countingSource();
     await sourceKeys.nextKey(prefix, prefix);
 
-    expect(await sourceKeys.keysUnder(prefix, keys.length)).toEqual(keys);
+    expect(await sourceKeys.keysUnder(prefix, keys.length + 1)).toEqual(keys);
     expect(requests).toEqual([
       prefix,
       keys[KEYS_PAGE_SIZE - 1]!,
@@ -93,6 +93,13 @@ describe("createSourceKeys", () => {
 
     expect(await sourceKeys.keysUnder(prefix, KEYS_PAGE_SIZE)).toBeNull();
     expect(requests).toEqual([prefix]);
+  });
+
+  test("stops listing at the key limit when a page a walk loaded ends the prefix", async () => {
+    const { sourceKeys } = countingSource();
+    await sourceKeys.nextKey(prefix, keys[KEYS_PAGE_SIZE / 2]!);
+
+    expect(await sourceKeys.keysUnder(prefix, KEYS_PAGE_SIZE * 2)).toBeNull();
   });
 
   test("walks a large prefix in linear time", async () => {
