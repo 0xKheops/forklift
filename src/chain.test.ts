@@ -720,6 +720,36 @@ describe("chain.getStorage of sub-map entries", () => {
     expect(readKeys).toEqual([]);
   });
 
+  test("keeps at most 64 single reads in flight when the bulk reads of a sub-map fail", async () => {
+    const keys = subMapKeys(multiPage, KEYS_PAGE_SIZE + 5);
+    const reads = { inFlight: 0, maxInFlight: 0, done: 0 };
+    const { read, readKeys } = await subMapFork("supported", (source) => {
+      const { getStorage } = source;
+      source.getStorageBatch = async () => {
+        throw new Error("bulk read failed");
+      };
+      source.getStorage = async (key) => {
+        if (key === keys[0] || key === keys[1]) return getStorage(key);
+        reads.maxInFlight = Math.max(reads.maxInFlight, ++reads.inFlight);
+        await Bun.sleep(1);
+        reads.inFlight--;
+        reads.done++;
+        return getStorage(key);
+      };
+    });
+
+    await read(keys[0]!);
+    await read(keys[1]!);
+    while (reads.done < keys.length - 1) await Bun.sleep(1);
+    readKeys.length = 0;
+    const values = [];
+    for (const key of keys) values.push(await read(key));
+
+    expect(values).toEqual(keys.map(sourceValue));
+    expect(readKeys).toEqual([]);
+    expect(reads.maxInFlight).toBe(64);
+  });
+
   test("answers a read into a sub-map while its key listing stalls", async () => {
     const { read } = await subMapFork("supported", (source) => {
       const { getKeysPage } = source;

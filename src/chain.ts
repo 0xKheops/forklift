@@ -16,7 +16,7 @@ import {
 } from "./block-builder/create-block";
 import { setBlockMeta } from "./codecs";
 import type { Executor } from "./executor/interface";
-import { chunk } from "./map-concurrently";
+import { chunk, limitConcurrency } from "./map-concurrently";
 import { KeysPageUnsupportedError, type Source } from "./source";
 import { createSourceKeys, KEYS_PAGE_SIZE } from "./source-keys";
 import type { SubMapPrefixOf } from "./storage-layout";
@@ -275,6 +275,9 @@ export const createChain = (
     return sourceReadsOf(keys);
   };
 
+  const singleReadsAfterFailedBulkRead = limitConcurrency(
+    SOURCE_READS_PER_CALL
+  );
   const readFromSourceInBulk = (initialBlock: Block, keys: HexString[]) => {
     for (const bulk of chunk(unreadKeys(keys), SOURCE_VALUES_PER_BULK_READ)) {
       const values = new Promise<(Uint8Array | null)[]>((resolve) =>
@@ -286,7 +289,7 @@ export const createChain = (
           key,
           values.then(
             (values) => values[i]!,
-            () => source.getStorage(key)
+            () => singleReadsAfterFailedBulkRead(() => source.getStorage(key))
           )
         )
       );
