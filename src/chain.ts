@@ -229,33 +229,50 @@ export const createChain = (
 
   const SOURCE_READS_PER_CALL = 64;
   const SOURCE_VALUES_PER_BULK_READ = 200;
-  const pendingSourceReads = new Map<HexString, Promise<void>>();
+  interface PendingSourceRead {
+    stored: Promise<void>;
+    inBulk: boolean;
+  }
+  const pendingSourceReads = new Map<HexString, PendingSourceRead>();
   const unreadKeys = (keys: HexString[]) =>
     [...new Set(keys)].filter((key) => !pendingSourceReads.has(key));
+  const keysWithoutOwnRead = (keys: HexString[]) =>
+    [...new Set(keys)].filter(
+      (key) => pendingSourceReads.get(key)?.inBulk ?? true
+    );
   const storeWhenRead = (
     initialBlock: Block,
     key: HexString,
-    value: Promise<Uint8Array | null>
+    value: Promise<Uint8Array | null>,
+    inBulk: boolean
   ) => {
     const binKey = Binary.fromHex(key);
-    const read = value
-      .then((loaded) => {
-        if (!isLoaded(initialBlock.storageRoot, binKey))
-          initialBlock.storageRoot = insertValue(
-            initialBlock.storageRoot,
-            binKey,
-            binKey.length * 2,
-            loaded
-          );
-      })
-      .finally(() => pendingSourceReads.delete(key));
-    pendingSourceReads.set(key, read);
+    const stored = value.then((loaded) => {
+      if (!isLoaded(initialBlock.storageRoot, binKey))
+        initialBlock.storageRoot = insertValue(
+          initialBlock.storageRoot,
+          binKey,
+          binKey.length * 2,
+          loaded
+        );
+    });
+    const bulkRead = pendingSourceReads.get(key);
+    const pending: PendingSourceRead = {
+      stored: bulkRead ? Promise.race([bulkRead.stored, stored]) : stored,
+      inBulk,
+    };
+    const forget = () => {
+      if (pendingSourceReads.get(key) === pending)
+        pendingSourceReads.delete(key);
+    };
+    pending.stored.then(forget, forget);
+    pendingSourceReads.set(key, pending);
   };
   const sourceReadsOf = (keys: HexString[]) =>
-    Promise.all(keys.map((key) => pendingSourceReads.get(key)));
+    Promise.all(keys.map((key) => pendingSourceReads.get(key)?.stored));
 
   const readFromSource = (initialBlock: Block, keys: HexString[]) => {
-    const unread = unreadKeys(keys);
+    const unread = keysWithoutOwnRead(keys);
     const values = unread.map(() => Promise.withResolvers<Uint8Array | null>());
     let nextRead = 0;
     const readInTurn = async () => {
@@ -270,7 +287,7 @@ export const createChain = (
       readInTurn();
 
     unread.forEach((key, i) =>
-      storeWhenRead(initialBlock, key, values[i]!.promise)
+      storeWhenRead(initialBlock, key, values[i]!.promise, false)
     );
     return sourceReadsOf(keys);
   };
@@ -290,7 +307,8 @@ export const createChain = (
           values.then(
             (values) => values[i]!,
             () => singleReadsAfterFailedBulkRead(() => source.getStorage(key))
-          )
+          ),
+          true
         )
       );
     }

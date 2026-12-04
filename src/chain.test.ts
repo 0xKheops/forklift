@@ -705,6 +705,23 @@ describe("chain.getStorage of sub-map entries", () => {
     expect((await pending).value).toEqual(sourceValue(third));
   }, 1000);
 
+  test("answers a read into a sub-map while its bulk read stalls", async () => {
+    const { readKeys, read, bulk } = await subMapForkWithHeldBulkReads();
+    readKeys.length = 0;
+
+    expect(await Promise.all([read(third), read(third)])).toEqual([
+      sourceValue(third),
+      sourceValue(third),
+    ]);
+    expect(readKeys).toEqual([third]);
+
+    bulk.release();
+    await letBackgroundWorkRun();
+    readKeys.length = 0;
+    expect(await read(absentKey)).toBeNull();
+    expect(readKeys).toEqual([]);
+  }, 1000);
+
   test("loads a sub-map with single reads when its bulk read throws", async () => {
     const { read, readKeys } = await subMapFork("supported", (source) => {
       source.getStorageBatch = () => {
