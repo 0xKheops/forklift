@@ -258,7 +258,9 @@ export const createChain = (
     });
     const bulkRead = pendingSourceReads.get(key);
     const pending: PendingSourceRead = {
-      stored: bulkRead ? Promise.race([bulkRead.stored, stored]) : stored,
+      stored: bulkRead
+        ? Promise.race([bulkRead.stored.catch(() => stored), stored])
+        : stored,
       inBulk,
     };
     const forget = () => {

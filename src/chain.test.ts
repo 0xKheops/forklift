@@ -675,10 +675,13 @@ describe("chain.getStorage of sub-map entries", () => {
     };
   };
 
-  const subMapForkWithHeldBulkReads = async () => {
+  const subMapForkWithHeldBulkReads = async (
+    changeSource: (source: Source) => void = () => {}
+  ) => {
     let bulk!: ReturnType<typeof holdBulkReads>;
     const fork = await subMapFork("supported", (source) => {
       bulk = holdBulkReads(source);
+      changeSource(source);
     });
     await fork.read(first);
     await fork.read(second);
@@ -703,6 +706,31 @@ describe("chain.getStorage of sub-map entries", () => {
     bulk.fail();
 
     expect((await pending).value).toEqual(sourceValue(third));
+  }, 1000);
+
+  test("answers a read whose own request outlives a failed sub-map load", async () => {
+    const ownRead = Promise.withResolvers<void>();
+    let readsOfThird = 0;
+    const { chain, hash, bulk } = await subMapForkWithHeldBulkReads(
+      (source) => {
+        const { getStorage } = source;
+        source.getStorage = async (key) => {
+          if (key !== third) return getStorage(key);
+          readsOfThird++;
+          if (readsOfThird > 1) throw new Error("fallback read failed");
+          await ownRead.promise;
+          return getStorage(key);
+        };
+      }
+    );
+    const pending = chain.getStorage(hash, third);
+    await letBackgroundWorkRun();
+    bulk.fail();
+    await letBackgroundWorkRun();
+    ownRead.resolve();
+
+    expect((await pending).value).toEqual(sourceValue(third));
+    expect(readsOfThird).toBe(2);
   }, 1000);
 
   test("answers a read into a sub-map while its bulk read stalls", async () => {
